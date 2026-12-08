@@ -92,3 +92,12 @@ export const exportLimiter = rateLimit({
   keyGenerator: userKey,
   handler: handler('Too many export requests. Please try again later.'),
 });
+
+/** v5 §28.1 `POST /email/test`: 10 / hour per user (`EMAIL_TEST_RATE_LIMIT`). */
+export const emailTestLimiter = rateLimit({
+  ...base,
+  windowMs: 60 * 60 * 1000,
+  limit: Number(process.env.EMAIL_TEST_RATE_LIMIT) || 10,
+  keyGenerator: userKey,
+  handler: handler('Too many test emails. Please try again in an hour.'),
+});

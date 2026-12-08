@@ -1,0 +1,32 @@
+# VIDYORA frontend CI (no backend needed). Source of truth: deploy/github/frontend-ci.yml in the workspace;
+# scripts/sync-repos.sh installs it as .github/workflows/ci.yml in the vidyora_frontend repo, together with
+# .github/scripts/check-frontend.mjs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: HTML/JS sanity (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # node --check on every website/portal JS file, JSON/manifest parse, no external CDN assets,
+      # no secrets, local asset links resolve.
+      - name: Check website/ and portal/
+        run: node .github/scripts/check-frontend.mjs .

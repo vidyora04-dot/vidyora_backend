@@ -3,8 +3,19 @@ import { migrate } from './db/migrate.js';
 import { db } from './db/connection.js';
 import { createApp } from './app.js';
 import { startScheduler, stopScheduler } from './scheduler.js';
+import { assertNoDemoAccounts } from './utils/bootstrap.js';
+import { flushMail } from './utils/mailer.js';
 
 migrate();
+
+// v5 §28.2: production never runs with demo passwords (unless ALLOW_DEMO_ACCOUNTS=1).
+try {
+  assertNoDemoAccounts();
+} catch (err) {
+  console.error(`\n${err.message}\n`);
+  try { db.close(); } catch { /* ignore */ }
+  process.exit(1);
+}
 
 const app = createApp();
 const server = app.listen(config.port, () => {
@@ -26,7 +37,8 @@ server.on('error', (err) => {
 function shutdown(signal) {
   console.log(`\n${signal} received, shutting down…`);
   stopScheduler();
-  server.close(() => {
+  server.close(async () => {
+    await Promise.race([flushMail(), new Promise((r) => { setTimeout(r, 3000).unref(); })]); // v5: let in-flight mails finish
     try { db.close(); } catch { /* already closed */ }
     process.exit(0);
   });

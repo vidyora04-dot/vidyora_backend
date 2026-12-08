@@ -7,12 +7,17 @@ import { once } from 'node:events';
 
 export const PASSWORD = 'Vidyora@123';
 
-export async function startServer({ seed: doSeed = true, beforeBoot } = {}) {
+export async function startServer({ seed: doSeed = true, beforeBoot, env = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vidyora-test-'));
   process.env.NODE_ENV = 'test';
   process.env.DB_PATH = path.join(dir, 'test.db');
   process.env.UPLOADS_DIR = path.join(dir, 'uploads');
   process.env.JWT_SECRET = 'test-only-secret-0123456789abcdef0123456789abcdef';
+  // Never send real mail from tests, whatever backend/.env says (dotenv does not override variables that are set).
+  process.env.SMTP_HOST = '';
+  process.env.PUBLIC_ORIGIN = '';
+  // v5 tests: extra env (e.g. SMTP_HOST of a mock server, NODE_ENV=production) applied before the app is imported.
+  Object.assign(process.env, env);
   if (beforeBoot) beforeBoot(process.env.DB_PATH);
 
   const { config } = await import('../src/config/env.js');

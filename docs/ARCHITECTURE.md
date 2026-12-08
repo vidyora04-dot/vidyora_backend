@@ -904,3 +904,84 @@ Details the backend settled where §22–24 were silent. Frontends may rely on t
   `ICE_SERVERS`, `RECORDING_UPLOAD_MAX_BYTES`, `RECORDING_CHUNK_MAX_BYTES`, `LIVE_SWEEP_MS`.
 - `APP_ENCRYPTION_KEY`: 64 hex chars or base64 of 32 bytes. Without it, development/test derive a key from `JWT_SECRET`
   (HKDF-SHA256) — changing JWT_SECRET then makes stored YouTube secrets unreadable (re-enter them). Production refuses to start.
+
+## 28. v5 — Production readiness (email, safe bootstrap, deploy, repo sync)
+
+### 28.1 Email (backend)
+- `backend/src/utils/mailer.js`: `sendMail({to, subject, text, html, kind})`. Transport chosen by env:
+  `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_SECURE` (0/1), `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` (e.g. `VIDYORA <no-reply@vidyora.in>`).
+  No `SMTP_HOST` → **dev outbox**: mails are stored in table `email_outbox` (never sent, never logged with links in production).
+  Sending is async/non-blocking (failures are recorded, never break the request). `SMTP_PASS` never logged/returned.
+- Table `email_outbox(id, to_email, subject, kind, body_text, body_html, status 'queued'|'sent'|'failed'|'outbox', error NULL,
+  created_at, sent_at NULL)` — every mail is recorded (status `outbox` when no SMTP). Rows older than 30 days are purged by the scheduler.
+- Mails sent: `password_reset` (link `${PUBLIC_ORIGIN or request origin}/portal/reset-password.html?token=…`, 30 min),
+  `welcome` (account created by admin or self-registration; no password in the mail), `enquiry_received` (to the
+  `contact_email` site setting, if set; enquiry name/course/message, no other PII), `password_changed` (security notice).
+- API (permission `settings.manage`, i.e. super_admin):
+  `GET /email/status` → `{mode:'smtp'|'outbox', from, host}` (no user/pass);
+  `GET /email/outbox?page&limit&kind` → paginated rows `{id,to_email,subject,kind,status,error,created_at,sent_at}`;
+  `GET /email/outbox/:id` → row + `body_text` + `body_html`;
+  `POST /email/test {to}` → sends a test mail (rate-limited 10/h) → 202.
+  The body of a `password_reset` row is only returned when `NODE_ENV !== 'production'` (otherwise `body_text`/`body_html` = null,
+  `redacted:true`). Audit `email.test`.
+
+### 28.2 Safe bootstrap (no demo accounts in production)
+- `seed.js`: demo users/data are created only when `NODE_ENV !== 'production'` or `SEED_DEMO=1`. In production a fresh DB gets
+  roles/permissions/catalog/settings only.
+- `npm run create-admin -- --email x --name "Y"` (backend): creates/promotes a super_admin; password read from
+  `ADMIN_PASSWORD` env or prompted (hidden); enforces the password policy; prints no password.
+- Production start refuses to run while any user still has the demo password `Vidyora@123` unless `ALLOW_DEMO_ACCOUNTS=1`
+  (clear error telling to change/remove the demo accounts).
+- Portal login page shows the demo-account hint only on `localhost`/`127.0.0.1` (already) — keep it so.
+
+### 28.3 Portal
+- Super admin → **Settings → Email** (or `/portal/admin/email.html`, menu "Email" under super-admin settings): status card
+  (mode smtp/outbox, from), "Send test email" form, outbox table (filter by kind, view body in a sandboxed `<iframe srcdoc>` with
+  `sandbox=""`, text fallback). Explain how to configure SMTP in `backend/.env`.
+
+### 28.4 Deploy & repo sync (devops; no app-code changes)
+- `Dockerfile` (backend repo root, node:22 slim, non-root user, `NODE_ENV=production`, volumes `/app/backend/data`,
+  `/app/backend/uploads`), `.dockerignore`, `docker-compose.yml` (app + optional coturn TURN server), `deploy/nginx.conf`
+  (HTTPS reverse proxy incl. WebSocket upgrade for `/api/v1/live/ws`, large body for recording chunks), `docs/DEPLOY.md`
+  (VPS steps, HTTPS/Let's Encrypt, env checklist, TURN/`ICE_SERVERS`, backups, first super admin, SMTP).
+- GitHub Actions: backend repo `.github/workflows/ci.yml` (Node 22, `cd backend && npm ci && npm test`); frontend repo
+  `.github/workflows/ci.yml` (HTML/JS sanity: `node --check` on all portal/website JS, no external CDN URLs, no secrets).
+- `scripts/sync-repos.sh`: rsyncs this workspace into `~/Desktop/vidyora-github/{vidyora_backend,vidyora_frontend}` with the
+  same excludes (`node_modules .env *.db *.db-* uploads/ backups/ artifacts/ .DS_Store`), keeps each repo's own README/.gitignore/
+  .github, shows `git status`, commits with a message argument; never pushes (push is manual).
+
+## 29. v5 backend notes (clarifications — binding)
+
+Details the backend settled where §28.1/§28.2 were silent. Frontends may rely on them.
+
+- **Permission**: the email API uses the existing `settings.manage` key (super admin only by default) — same as §28.1.
+- **Outbox kinds**: `password_reset | welcome | enquiry_received | password_changed | test` (`?kind=` anything else → 400).
+  `GET /email/outbox` also accepts `?status=queued|sent|failed|outbox`; meta `{page, limit, total}`, newest first.
+  `GET /email/outbox/:id` always has `redacted` (boolean); unknown id → 404.
+- **`POST /email/test {to}`** → `202 {id, status:'queued'|'outbox', mode}`. In SMTP mode the row turns `sent`/`failed`
+  shortly after (poll the outbox). Limit 10/hour per user (`EMAIL_TEST_RATE_LIMIT`) → 429 `RATE_LIMITED`.
+- **Production reset mails**: the `password_reset` body is not stored at all in production (columns NULL), not only hidden.
+  Links in mails use `PUBLIC_ORIGIN`; production never uses the request `Host` header (host-header injection) — without
+  `PUBLIC_ORIGIN` it uses the first `ALLOWED_ORIGINS` entry, else the reset mail is not sent and a `failed` row
+  (`error: "PUBLIC_ORIGIN is not configured…"`) is recorded. Development/test use the request origin.
+- `DEV_RESET_LINKS` behaviour is unchanged (dev + loopback only); the reset mail is recorded in addition.
+- **password_changed** is also sent after `POST /auth/reset-password` and after an admin `POST /users/:id/reset-password`.
+- **welcome** is also sent for `POST /enquiries/:id/convert` (the temp password is never mailed). Not sent by `create-admin`.
+- `queued` rows left by a server stop are marked `failed` ("Interrupted by a server restart") at the next start; never retried.
+- **Demo-password boot check** (production, `src/server.js`, before listening): bcrypt-compares `Vidyora@123` against
+  accounts with a seeded demo address (`*@vidyora.local`, `*@example.in`) and every super_admin/admin/teacher account
+  (each distinct hash once). Self-registered students are not checked.
+- **Production seed** without `SEED_DEMO=1` creates the course catalogue only when the categories table is empty.
+- **create-admin** also accepts `--phone`; an existing email is promoted to an active super_admin with the new password
+  (sessions revoked); the demo password is refused; audit `user.create.cli` / `user.promote.cli` (user_id NULL).
+
+## 30. v5 portal notes
+- **Email page** `/portal/admin/email.html` (`pages/admin/email.js`, menu Administration → Email, `settings.manage`): status
+  card (`#em-mode[data-mode]`), test form (`POST /email/test`, result in a `role=status` region, 429 explained), SMTP guide
+  (open in outbox mode), outbox table with `kind` + `status` filters kept in the URL. Bodies render only in
+  `<iframe sandbox="" srcdoc>` or a `<pre>`; `redacted:true` shows a notice. E2E: `qa/specs/email.js`.
+- **Contrast**: white text on brand teal `#1A8C86` is 4.1:1 (below WCAG AA). Primary buttons, the active sidebar item and
+  active live-room controls use `--c-teal-700` (5.3:1), as the website already does. Brand teal stays for accents/charts.
+- Service worker cache bumped to `v3.1.0` (precached core CSS/JS changed).
+- **Site origin**: `node scripts/set-site-origin.mjs <origin> [websiteDir] [--dry-run|--show]` rewrites the absolute SEO
+  URLs in `website/` (repo default `http://localhost:5000`); see `docs/DEPLOY.md`.

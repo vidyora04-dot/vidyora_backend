@@ -4,6 +4,7 @@ import * as service from './auth.service.js';
 import { ok, created } from '../../utils/response.js';
 import { audit } from '../../utils/audit.js';
 import { clearAuthCookie } from '../../middleware/authenticate.js';
+import { sendWelcomeMail, sendPasswordResetMail, sendPasswordChangedMail } from '../email/email.service.js';
 
 const isLoopback = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 
@@ -23,6 +24,7 @@ export function register(req, res) {
   const user = service.register(req.body);
   setAuthCookie(res, user);
   audit(req, 'register', 'user', user.id, { email: user.email }, user.id);
+  sendWelcomeMail(req, user, { selfRegistered: true }); // v5 §28.1 (async, never blocks/fails the request)
   // data is the user itself; `user` is also included so clients can read data.user like /auth/login.
   return created(res, { ...user, user });
 }
@@ -51,6 +53,7 @@ export function changePassword(req, res) {
   service.changePassword(req.user.id, req.body); // ends every other session (token_version bump)
   setAuthCookie(res, req.user); // …but keeps this one signed in
   audit(req, 'password.change', 'user', req.user.id);
+  sendPasswordChangedMail(req, req.user.id);
   return ok(res, { message: 'Password updated' });
 }
 
@@ -59,8 +62,11 @@ export function forgotPassword(req, res) {
   const data = { sent: true };
   if (reset) {
     audit(req, 'password.reset.request', 'user', reset.userId, null, reset.userId);
-    // No email service yet. The link is only returned when explicitly enabled (DEV_RESET_LINKS=1, never in
-    // production) AND the request comes from this machine; it is never logged (§25).
+    // v5 §28.1: the link is mailed (or recorded in the outbox when SMTP is not configured). Unknown/suspended emails get
+    // the same response and no mail (no account enumeration). The link is never logged (§25).
+    sendPasswordResetMail(req, reset.userId, reset.token);
+    // Additionally returned only when explicitly enabled (DEV_RESET_LINKS=1, never in production) AND the request
+    // comes from this machine.
     if (config.devResetLinks && isLoopback(req.ip)) {
       data.dev_reset_url = `/portal/reset-password.html?token=${encodeURIComponent(reset.token)}`;
     }
@@ -71,5 +77,6 @@ export function forgotPassword(req, res) {
 export function resetPassword(req, res) {
   const userId = service.resetPassword(req.body);
   audit(req, 'password.reset', 'user', userId, null, userId);
+  sendPasswordChangedMail(req, userId);
   return ok(res, { message: 'Password has been reset. You can now log in.' });
 }

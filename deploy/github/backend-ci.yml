@@ -1,0 +1,84 @@
+# VIDYORA backend CI. Source of truth: deploy/github/backend-ci.yml in the workspace;
+# scripts/sync-repos.sh installs it as .github/workflows/ci.yml in the vidyora_backend repo.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: API tests (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # The server also serves the website/portal; a few tests request /, /portal/login.html (security headers).
+      # If vidyora_frontend is private, add a read-only token as the secret FRONTEND_REPO_TOKEN.
+      - name: Check out the frontend repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/vidyora_frontend
+          path: vidyora_frontend
+          token: ${{ secrets.FRONTEND_REPO_TOKEN || github.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Test
+        working-directory: backend
+        env:
+          WEBSITE_DIR: ${{ github.workspace }}/vidyora_frontend/website
+          PORTAL_DIR: ${{ github.workspace }}/vidyora_frontend/portal
+        run: npm test
+
+      - name: Shell scripts parse
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the frontend repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/vidyora_frontend
+          path: vidyora_frontend
+          token: ${{ secrets.FRONTEND_REPO_TOKEN || github.token }}
+      - name: Validate docker-compose.yml
+        run: |
+          mkdir -p backups && cp backend/.env.example backend/.env
+          FRONTEND_DIR=./vidyora_frontend docker compose config --quiet
+      - name: Build image (backend repo + frontend repo as the "frontend" build context)
+        run: docker build --build-context frontend=./vidyora_frontend -t vidyora:ci .
+      - name: Smoke test (health check)
+        run: |
+          docker run -d --name vidyora-ci -p 127.0.0.1:5000:5000 \
+            -e JWT_SECRET="$(openssl rand -hex 48)" -e APP_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+            -e PUBLIC_ORIGIN=http://localhost:5000 vidyora:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/api/v1/health; then echo; exit 0; fi
+            sleep 2
+          done
+          docker logs vidyora-ci
+          exit 1

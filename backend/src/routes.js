@@ -20,6 +20,7 @@ import settingsRoutes from './modules/settings/settings.routes.js';
 import liveRoutes from './modules/live/live.routes.js'; // v4 §22 (WebSocket attached in src/realtime.js)
 import recordingsRoutes from './modules/recordings/recordings.routes.js'; // v4 §23
 import youtubeRoutes from './modules/youtube/youtube.routes.js'; // v4 §24
+import emailRoutes from './modules/email/email.routes.js'; // v5 §28.1
 import { v3Routes } from './routes-v3.js'; // v3 §16–18
 import { healthHandler } from './health.js';
 
@@ -36,6 +37,7 @@ for (const r of [authRoutes, usersRoutes, rolesRoutes, catalogRoutes, batchesRou
   api.use(r);
 }
 for (const r of [liveRoutes, recordingsRoutes, youtubeRoutes]) api.use(r); // v4
+api.use(emailRoutes); // v5
 
 api.use(apiNotFound);
 

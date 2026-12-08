@@ -1,0 +1,24 @@
+# Keep secrets, local state and dev-only folders out of the build context.
+# (website/ and portal/ are NOT ignored: in the single-workspace layout the same folder is the "frontend" context.)
+.git
+.github
+**/node_modules
+**/.env
+**/.env.*
+!backend/.env.example
+**/*.db
+**/*.db-*
+**/*.sqlite*
+backend/data
+backend/uploads
+backend/backups
+backend/test
+backups
+qa
+docs
+deploy
+**/artifacts
+**/*.log
+**/.DS_Store
+docker-compose*.yml
+Dockerfile

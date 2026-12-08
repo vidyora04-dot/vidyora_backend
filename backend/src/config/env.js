@@ -31,6 +31,17 @@ const schema = z.object({
   AI_EFFORT: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).default('low'),
   AI_MAX_TOKENS: z.coerce.number().int().min(256).max(64000).default(4000),
   AI_FALLBACKS: z.enum(['default', 'off']).default('default'),
+  // v5 §28.1 email: no SMTP_HOST → dev outbox (mails recorded in email_outbox, never sent)
+  SMTP_HOST: z.string().trim().default(''),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z.string().default('0'),
+  SMTP_USER: z.string().default(''),
+  SMTP_PASS: z.string().default(''),
+  MAIL_FROM: z.string().trim().default('VIDYORA <no-reply@vidyora.local>'),
+  PUBLIC_ORIGIN: z.string().default(''),
+  // v5 §28.2 safe bootstrap
+  SEED_DEMO: z.string().default('0'),
+  ALLOW_DEMO_ACCOUNTS: z.string().default('0'),
 });
 
 /** Placeholder values shipped in .env.example (or obviously default) — never accepted. */
@@ -78,6 +89,7 @@ export const config = Object.freeze({
   env: e.NODE_ENV,
   isProd: e.NODE_ENV === 'production',
   isDev: e.NODE_ENV === 'development',
+  isTest: e.NODE_ENV === 'test',
   port: e.PORT,
   jwt: { secret: e.JWT_SECRET, expiresIn: e.JWT_EXPIRES_IN },
   cookieName: 'vid_token',
@@ -97,6 +109,20 @@ export const config = Object.freeze({
     maxTokens: e.AI_MAX_TOKENS,
     fallbacks: e.AI_FALLBACKS,
   },
+  // v5 §28.1 — SMTP_PASS lives only here; it is never logged or returned by the API.
+  mail: {
+    host: e.SMTP_HOST,
+    port: e.SMTP_PORT,
+    secure: on(e.SMTP_SECURE),
+    user: e.SMTP_USER,
+    pass: e.SMTP_PASS,
+    from: e.MAIL_FROM || 'VIDYORA <no-reply@vidyora.local>',
+  },
+  // First entry of PUBLIC_ORIGIN (comma list allowed for WebSocket origins), no trailing slash.
+  publicOrigin: e.PUBLIC_ORIGIN.split(',')[0].trim().replace(/\/+$/, ''),
+  // v5 §28.2: demo users/data in production only with SEED_DEMO=1; boot refuses demo passwords unless ALLOW_DEMO_ACCOUNTS=1.
+  seedDemo: e.NODE_ENV !== 'production' || on(e.SEED_DEMO),
+  allowDemoAccounts: on(e.ALLOW_DEMO_ACCOUNTS),
   paths: {
     website: frontendDir(e.WEBSITE_DIR, 'website'),
     portal: frontendDir(e.PORTAL_DIR, 'portal'),

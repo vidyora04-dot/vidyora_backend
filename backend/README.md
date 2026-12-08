@@ -42,6 +42,7 @@ npm start                 # or: npm run dev  (auto-restart on change)
 | `npm run migrate` | Create/upgrade tables, roles and permissions (idempotent) |
 | `npm run seed` | Insert demo data (skipped if any user exists) |
 | `npm run db:reset` | Delete `data/vidyora.db`, then migrate + seed |
+| `npm run create-admin -- --email x --name "Y"` | Create or promote a super admin (v5, see **Production bootstrap**) |
 | `npm test` | Automated API test suite (see **Tests** below) |
 
 ## Environment (`.env`)
@@ -64,6 +65,13 @@ npm start                 # or: npm run dev  (auto-restart on change)
 | `ANTHROPIC_API_KEY` | — | enables the AI study assistant (never stored in the DB or sent to clients) |
 | `AI_MODEL` / `AI_EFFORT` / `AI_MAX_TOKENS` | `claude-opus-5-5` / `low` / 4000 | Claude request settings |
 | `AI_FALLBACKS` | default | `off` disables the server-side refusal fallback beta |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | — / 587 / 0 | v5 email; no host = outbox mode (mails recorded, never sent) |
+| `SMTP_USER` / `SMTP_PASS` | — | SMTP login; the password is never logged or returned by the API |
+| `MAIL_FROM` | `VIDYORA <no-reply@vidyora.local>` | sender, e.g. `VIDYORA <no-reply@vidyora.in>` |
+| `PUBLIC_ORIGIN` | request origin | `https://your-domain` — used for links in mails (required in production for reset mails), YouTube OAuth, WebSocket origin |
+| `EMAIL_TEST_RATE_LIMIT` | 10 | test emails per super admin per hour |
+| `SEED_DEMO` | 0 | production only: `1` seeds the demo users/data |
+| `ALLOW_DEMO_ACCOUNTS` | 0 | production only: `1` lets the server start while demo passwords exist (demo servers) |
 
 The server refuses to start with the `.env.example` placeholder `JWT_SECRET`. `scripts/start.sh` creates `.env` with a
 random `JWT_SECRET` + `APP_ENCRYPTION_KEY` and sets it to mode 600 (`data/`, `uploads/` 700).
@@ -80,6 +88,45 @@ random `JWT_SECRET` + `APP_ENCRYPTION_KEY` and sets it to mode 600 (`data/`, `up
 Other seeded logins (same password): teachers `sneha.iyer@`, `farhan.khan@`, `kavita.nair@vidyora.local`;
 15 students `*@example.in` (e.g. `ananya.reddy@example.in`); `vikram.joshi@example.in` is **suspended**.
 "JEE 2027 – Alpha" is full (6/6) to demo `BATCH_FULL`.
+
+## Email / SMTP (v5, contract `../docs/ARCHITECTURE.md` §28.1, notes §29)
+
+Mails: **password reset** (forgot-password link, 30 min), **welcome** (self-registration, admin-created user, enquiry
+convert — never contains a password), **enquiry received** (to the `contact_email` site setting, if set — name, type,
+course, message only) and **password changed** (change, reset, admin reset). Plain text + branded HTML; user content is
+HTML-escaped. Sending is fire-and-forget: a mail problem never fails the request.
+
+Every mail is recorded in `email_outbox` (purged after 30 days). Without `SMTP_HOST` the server runs in **outbox mode**:
+nothing is sent; super admins read mails under **Super admin → Email** (`/portal/admin/email.html`). To send for real,
+add to `backend/.env` and restart:
+
+```bash
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587            # 465 with SMTP_SECURE=1
+SMTP_SECURE=0
+SMTP_USER=no-reply@vidyora.in
+SMTP_PASS=app-password
+MAIL_FROM=VIDYORA <no-reply@vidyora.in>
+PUBLIC_ORIGIN=https://vidyora.in
+```
+
+Then use "Send test email" (`POST /api/v1/email/test`, 10/hour). API (`settings.manage` = super admin):
+`GET /email/status` (`{mode, from, host}` — no user/password), `GET /email/outbox?page&limit&kind&status`,
+`GET /email/outbox/:id` (bodies; `password_reset` bodies are `null` + `redacted:true` in production and are not even stored
+there), `POST /email/test {to}` → 202.
+
+## Production bootstrap (v5, §28.2)
+
+- `NODE_ENV=production npm run seed` (or `db:reset`) creates roles, permissions, settings and the course catalogue only —
+  **no demo users or data** unless `SEED_DEMO=1`.
+- First super admin: `npm run create-admin -- --email you@example.com --name "Your Name"`. Password from `ADMIN_PASSWORD`
+  or a hidden prompt (interactive terminal); same policy as registration (≥ 8 chars, a letter and a number; the demo
+  password is refused); never printed. An existing account with that email is promoted, re-activated and gets the new
+  password (its sessions end).
+- `npm start` in production **refuses to start** while a demo address (`*@vidyora.local`, `*@example.in`) or any staff
+  account (super admin / admin / teacher) still has the demo password `Vidyora@123` — change or remove those accounts,
+  or set `ALLOW_DEMO_ACCOUNTS=1` for a public demo server. Development (`scripts/start.sh`) is unchanged.
+- Set `PUBLIC_ORIGIN`, `APP_ENCRYPTION_KEY`, a strong `JWT_SECRET` and SMTP before going live.
 
 ## v2 features & endpoints (all under `/api/v1`, contract: `../docs/ARCHITECTURE.md` §10–15)
 
@@ -200,6 +247,10 @@ v3 adds `assignments.test.js`, `v3.test.js` (image doubts, .ics, reminders, prof
 shape, usage, refusal/max_tokens, error mapping, daily limit, disabled states), `security.test.js` (§25 + review fixes:
 CSRF incl. multipart, headers, token revocation, lockout, data export/anonymize, PII, answer visibility, delete guards)
 and `migration-v3.test.js` (v2 → v3 upgrade from `fixtures/make-v2-db.mjs`).
+v5 adds `email.test.js` (outbox mode: RBAC, every mail kind, no enumeration, escaping, no passwords, test-mail rate limit,
+purge), `email-smtp.test.js` (a tiny local SMTP server on `node:net`: delivery, AUTH, failures, credentials never exposed),
+`email-prod.test.js` (production redaction of reset mails, `PUBLIC_ORIGIN` links, demo-password check) and
+`bootstrap.test.js` (child processes with `NODE_ENV=production`: seed gating, `create-admin`, boot refusal).
 
 ## Folder structure
 
@@ -222,6 +273,7 @@ backend/
     │   ├── seed.js             demo data (dates relative to now, IST class times); seed-tests.js = demo MCQs
     │   ├── migrate-v3.js / seed-v3.js   v3 tables/columns/settings + demo assignments, teacher profiles
     │   ├── migrate-v4.js / seed-v4.js   v4 tables + demo recordings (fixtures/sample-lesson.webm)
+    │   ├── migrate-v5.js / create-admin.js   v5 email_outbox · create/promote a super admin (CLI)
     │   └── reset.js            delete DB → migrate → seed
     ├── middleware/
     │   ├── authenticate.js     vid_token cookie → JWT → user + permissions reloaded from DB; suspended rejected
@@ -241,6 +293,8 @@ backend/
     middleware/security.js      request id, CSRF guard, per-area CSP/headers, log scrubbing
     realtime.js                 hooks for every app.listen() server: WebSocket, recordings scheduler, YouTube upload resume
     utils/crypto.js · jobs.js   AES-256-GCM secrets at rest · in-process job queue (YouTube uploads)
+    utils/mailer.js · mailTemplates.js · bootstrap.js   v5 SMTP/outbox mailer · mail templates · demo-password boot check
+    modules/email               v5 /email/status, /email/outbox, /email/test
 ```
 
 Layering: **routes** (auth + permission + validation middleware) → **controller** (HTTP + audit log) →
@@ -258,6 +312,8 @@ Layering: **routes** (auth + permission + validation middleware) → **controlle
 - Sessions carry `token_version`: password change/reset, logout, suspension, role change and anonymize revoke all existing cookies.
 - CSRF: state-changing `/api` requests need a same-origin `Origin`/`Referer` (403 `CSRF_REJECTED` otherwise).
 - Password reset tokens: 32 random bytes, stored as SHA-256, single use, 30 min; forgot-password never reveals whether an account exists.
+- Mail (v5): `SMTP_PASS` never logged/returned; reset links never logged, not stored in production; production mail links
+  come from `PUBLIC_ORIGIN` (never the request `Host` header); user content in HTML mails is escaped.
 - Uploads: extension allow-list + MIME must match + magic-byte sniffing, 25 MB limit (→ 400), server-generated file names,
   stored outside every static root, served only after a permission/enrolment check with path-traversal-safe resolution and `nosniff`.
 - Tests: correct answers/explanations are never sent before submission; one attempt per student (DB UNIQUE); time limit enforced

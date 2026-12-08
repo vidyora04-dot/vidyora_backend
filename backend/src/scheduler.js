@@ -3,9 +3,11 @@
 //    before start, once per class (live_classes.reminder_sent_at)
 //  - auto-closes published tests whose available_until has passed
 // Assignment "overdue" is computed on read, so it needs no job.
+//  - v5: purges email_outbox rows older than 30 days
 import { db, transaction } from './db/connection.js';
 import { nowIso } from './utils/sql.js';
 import { notify, batchStudentIds } from './modules/notifications/notifications.service.js';
+import { purgeOldMail } from './utils/mailer.js';
 
 const fmtTime = (iso) => new Date(iso).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
@@ -48,10 +50,11 @@ export function autoCloseTests(now = Date.now()) {
 }
 
 export function runSchedulerTick(now = Date.now()) {
-  const out = { reminders: 0, tests_closed: 0 };
+  const out = { reminders: 0, tests_closed: 0, emails_purged: 0 };
   try {
     transaction(() => { out.tests_closed = autoCloseTests(now); });
     out.reminders = sendClassReminders(now);
+    out.emails_purged = purgeOldMail(now);
   } catch (err) {
     console.error('[scheduler] tick failed:', err.message);
   }

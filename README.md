@@ -9,8 +9,10 @@ The same server also serves the website (`/`) and portal (`/portal/`) from the *
 ```
 backend/   API server (src/, test/, .env.example)
 docs/      ARCHITECTURE.md — the shared contract (API, DB, roles, design)
-scripts/   start.sh, reset-db.sh, backup-db.sh
+scripts/   start.sh, reset-db.sh, backup-db.sh, sync-repos.sh
 qa/        Browser end-to-end tests (puppeteer-core + installed Chrome)
+deploy/    nginx.conf (HTTPS + WebSocket), coturn/turnserver.conf (TURN example), github/ (CI sources)
+Dockerfile, docker-compose.yml   production image: backend + website + portal (frontend repo as build context)
 ```
 
 ## Run locally
@@ -46,3 +48,15 @@ cd ../qa && npm install && npm run e2e          # browser E2E on an isolated ser
 ```
 
 Never commit `backend/.env`, the database (`backend/data/*.db`) or `backend/uploads/`.
+
+## Deploy
+
+```bash
+# vidyora_backend/ and vidyora_frontend/ cloned side by side; fill in backend/.env first
+docker compose up -d --build
+```
+
+Full guide (VPS, HTTPS with Let's Encrypt, env checklist, TURN, email, first super admin, backups, updates):
+**[docs/DEPLOY.md](docs/DEPLOY.md)**.
+
+CI: `.github/workflows/ci.yml` runs `npm ci && npm test` on Node 22 and builds/smoke-tests the Docker image.

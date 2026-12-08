@@ -2,6 +2,7 @@ import * as service from './users.service.js';
 import { ok, created } from '../../utils/response.js';
 import { getPagination } from '../../utils/pagination.js';
 import { audit } from '../../utils/audit.js';
+import { sendWelcomeMail, sendPasswordChangedMail } from '../email/email.service.js';
 import * as progressService from '../reports/progress.service.js';
 
 export function list(req, res) {
@@ -14,6 +15,7 @@ export const get = (req, res) => ok(res, service.getById(req.valid.params.id));
 export function create(req, res) {
   const user = service.create(req.user, req.body);
   audit(req, 'user.create', 'user', user.id, { email: user.email, role: user.role });
+  sendWelcomeMail(req, user); // v5 §28.1 — no password in the mail
   return created(res, user);
 }
 
@@ -32,6 +34,7 @@ export function remove(req, res) {
 export function resetPassword(req, res) {
   const t = service.resetPassword(req.user, req.valid.params.id, req.body.new_password);
   audit(req, 'user.password.reset', 'user', t.id, { email: t.email });
+  sendPasswordChangedMail(req, t.id, { byAdmin: true });
   return ok(res, { id: t.id, message: 'Password updated' });
 }
 

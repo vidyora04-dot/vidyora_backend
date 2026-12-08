@@ -5,7 +5,7 @@ import { assert, settled, sleep, tap, EXPECTED_HTTP } from '../lib/harness.js';
 const PAGES = {
   super: ['admin/index', 'admin/reports', 'admin/users', 'admin/courses', 'admin/batches', 'admin/classes', 'admin/materials',
     'admin/tests', 'admin/test-edit', 'admin/assignments', 'admin/assignment', 'admin/enquiries', 'admin/announcements', 'admin/roles',
-    'admin/settings', 'admin/ai', 'admin/audit', 'ai', 'profile', 'notifications'],
+    'admin/settings', 'admin/email', 'admin/ai', 'admin/audit', 'ai', 'profile', 'notifications'],
   admin: ['admin/index', 'admin/reports', 'admin/users', 'admin/courses', 'admin/batches', 'admin/classes', 'admin/materials',
     'admin/tests', 'admin/assignments', 'admin/enquiries', 'admin/announcements', 'admin/roles', 'ai', 'profile', 'notifications'],
   teacher: ['teacher/index', 'teacher/batches', 'teacher/classes', 'teacher/materials', 'teacher/tests', 'teacher/test-edit',

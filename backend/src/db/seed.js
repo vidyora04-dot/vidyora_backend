@@ -1,4 +1,6 @@
 // Development seed data. Safe to run repeatedly: does nothing if any user exists.
+// v5 §28.2: in production (NODE_ENV=production) only the course catalogue is seeded unless SEED_DEMO=1;
+// roles, permissions and site settings come from migrate(). Create the first super admin with `npm run create-admin`.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
@@ -9,8 +11,8 @@ import { scoreAnswers } from '../modules/tests/tests.service.js';
 import { SEED_TESTS, SEED_ATTEMPTS } from './seed-tests.js';
 import { seedV4 } from './seed-v4.js';
 import { seedV3 } from './seed-v3.js';
-
-const DEMO_PASSWORD = 'Vidyora@123';
+import { config } from '../config/env.js';
+import { DEMO_PASSWORD } from '../utils/bootstrap.js';
 
 // ---------- time helpers (classes are scheduled in IST, stored as UTC ISO) ----------
 const IST_OFFSET_MIN = 330;
@@ -191,7 +193,34 @@ const ENQUIRIES = [
   ['Manoj Pandey', '+91 98888 99001', null, 'Class 11–12 Medical (PCB)', 'Please call after 6 PM.', 'demo', 'contacted', 'Demo scheduled for this week.', 4],
 ];
 
+/** Categories, courses and their subjects (INSERT OR IGNORE; subjects only for newly inserted courses). */
+function seedCatalog() {
+  const insCat = db.prepare('INSERT OR IGNORE INTO categories (slug, name, description, sort_order) VALUES (?, ?, ?, ?)');
+  for (const c of CATEGORIES) insCat.run(...c);
+  const catId = Object.fromEntries(db.prepare('SELECT slug, id FROM categories').all().map((r) => [r.slug, r.id]));
+  const insCourse = db.prepare(`INSERT OR IGNORE INTO courses (category_id, slug, title, short_description, description, level, fee, is_active)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, 1)`);
+  const insSubj = db.prepare('INSERT INTO subjects (course_id, name) VALUES (?, ?)');
+  for (const [cat, slug, title, level, fee, short, desc, subjects] of COURSES) {
+    const res = insCourse.run(catId[cat], slug, title, short, desc, level, fee);
+    if (res.changes) for (const s of subjects) insSubj.run(Number(res.lastInsertRowid), s);
+  }
+}
+
+/** Production without SEED_DEMO=1: catalogue only (once — an edited/emptied catalogue is never re-filled). */
+function seedProductionBase() {
+  migrate();
+  const hasCatalog = db.prepare('SELECT COUNT(*) AS n FROM categories').get().n > 0;
+  if (!hasCatalog) transaction(seedCatalog);
+  console.log(`Production seed: ${hasCatalog ? 'catalogue already present' : 'course catalogue created'}; no demo users or data (set SEED_DEMO=1 to add them).`);
+  if (db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0) {
+    console.log('Create the first super admin:  npm run create-admin -- --email you@example.com --name "Your Name"');
+  }
+  return false;
+}
+
 export function seed({ force = false } = {}) {
+  if (!config.seedDemo) return seedProductionBase();
   migrate();
   const existing = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
   if (existing > 0 && !force) {
@@ -204,19 +233,7 @@ export function seed({ force = false } = {}) {
   transaction(() => {
     const roleId = Object.fromEntries(db.prepare('SELECT key, id FROM roles').all().map((r) => [r.key, r.id]));
 
-    // categories
-    const insCat = db.prepare('INSERT OR IGNORE INTO categories (slug, name, description, sort_order) VALUES (?, ?, ?, ?)');
-    for (const c of CATEGORIES) insCat.run(...c);
-    const catId = Object.fromEntries(db.prepare('SELECT slug, id FROM categories').all().map((r) => [r.slug, r.id]));
-
-    // courses + subjects
-    const insCourse = db.prepare(`INSERT OR IGNORE INTO courses (category_id, slug, title, short_description, description, level, fee, is_active)
-                                  VALUES (?, ?, ?, ?, ?, ?, ?, 1)`);
-    const insSubj = db.prepare('INSERT INTO subjects (course_id, name) VALUES (?, ?)');
-    for (const [cat, slug, title, level, fee, short, desc, subjects] of COURSES) {
-      const res = insCourse.run(catId[cat], slug, title, short, desc, level, fee);
-      if (res.changes) for (const s of subjects) insSubj.run(Number(res.lastInsertRowid), s);
-    }
+    seedCatalog(); // categories, courses + subjects
     const course = Object.fromEntries(db.prepare('SELECT slug, id FROM courses').all().map((r) => [r.slug, r.id]));
     const subjectId = (slug, name) => (name ? db.prepare('SELECT id FROM subjects WHERE course_id = ? AND name = ?').get(course[slug], name)?.id ?? null : null);
 

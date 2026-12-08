@@ -1,0 +1,77 @@
+# VIDYORA — production stack. Full guide: docs/DEPLOY.md
+#
+# Layout on the server (two repos side by side):
+#   /opt/vidyora/vidyora_backend/    <- run docker compose here (this file)
+#   /opt/vidyora/vidyora_frontend/   <- website/ + portal/, used as the "frontend" build context
+# Single-workspace layout (backend/, website/, portal/ in one folder): FRONTEND_DIR=. docker compose build
+#
+#   docker compose up -d --build              # app only (nginx runs on the host, see deploy/nginx.conf)
+#   docker compose --profile turn up -d       # app + coturn TURN server (deploy/coturn/turnserver.conf)
+name: vidyora
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      additional_contexts:
+        frontend: ${FRONTEND_DIR:-../vidyora_frontend}
+    image: vidyora:latest
+    restart: unless-stopped
+    # Secrets and settings (JWT_SECRET, APP_ENCRYPTION_KEY, PUBLIC_ORIGIN, SMTP_*, ICE_SERVERS ...). chmod 600 it.
+    env_file:
+      - backend/.env
+    # These win over backend/.env: paths inside the container and the reverse-proxy setting.
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      TRUST_PROXY: loopback,uniquelocal
+      DB_PATH: /app/backend/data/vidyora.db
+      UPLOADS_DIR: /app/backend/uploads
+      BACKUP_DIR: /app/backend/backups
+      WEBSITE_DIR: /app/website
+      PORTAL_DIR: /app/portal
+      NPM_CONFIG_CACHE: /tmp/.npm   # root filesystem is read-only; npm (create-admin) writes here
+    # Only nginx on the same machine may reach the app — never publish 5000 to the internet.
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - vidyora_data:/app/backend/data         # SQLite database
+      - vidyora_uploads:/app/backend/uploads   # uploaded files + recordings
+      - ./backups:/app/backend/backups         # scripts/backup-db.sh output (host folder, chown 1000:1000)
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Optional TURN relay for VIDYORA Live (needed for many mobile / office networks).
+  # Host networking because TURN uses a wide UDP port range. Edit deploy/coturn/turnserver.conf first.
+  coturn:
+    image: coturn/coturn:4.6
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./deploy/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# Fixed names (not prefixed with the project name) so backup commands are simple: vidyora_data, vidyora_uploads.
+volumes:
+  vidyora_data:
+    name: vidyora_data
+  vidyora_uploads:
+    name: vidyora_uploads
