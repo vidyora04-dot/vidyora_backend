@@ -1,0 +1,906 @@
+# VIDYORA — Architecture & Shared Contract
+
+This file is the single source of truth that the backend, website and portal follow.
+Changing anything here means changing it in every part that uses it.
+
+## 1. Folder layout (strict separation — no mixing)
+
+```
+vidyora/
+├── backend/      Node.js + Express REST API, SQLite DB, auth, RBAC. Serves the two frontends as static files.
+├── website/      Public marketing website (static, SEO-friendly HTML/CSS/JS). No login logic inside.
+├── portal/       Logged-in application: login/register + admin, teacher, student areas (vanilla JS ES modules).
+├── docs/         Architecture, API contract, decisions.
+└── scripts/      Developer scripts (start, reset DB).
+```
+
+Rules
+- `website/` never calls protected APIs. It only uses public APIs (`/api/v1/public/*`, `/api/v1/auth/register`).
+- `portal/` talks to the backend only through `portal/assets/js/core/api.js`.
+- `backend/` has no HTML. It only mounts the two folders as static roots.
+- Each frontend has its own CSS/JS. Nothing is imported across `website/` ↔ `portal/`.
+
+## 2. Runtime
+
+- Node.js 22 LTS at `~/.local/node/bin` (not on the global PATH; scripts prepend it).
+- Built-in `node:sqlite` (`DatabaseSync`), DB file `backend/data/vidyora.db`. No native npm modules.
+- One server, port **5000** (env `PORT`):
+  - `http://localhost:5000/`          → `website/`
+  - `http://localhost:5000/portal/`   → `portal/`
+  - `http://localhost:5000/api/v1/*`  → REST API
+  - `http://localhost:5000/api/v1/health` → `{ "status": "ok" }`
+
+## 3. Roles & permissions (RBAC)
+
+Roles (system roles, `key`): `super_admin`, `admin`, `teacher`, `student`.
+
+Permissions (`key` — module):
+
+| key | module | super_admin | admin | teacher | student |
+|---|---|---|---|---|---|
+| dashboard.admin | dashboard | ✓ | ✓ | | |
+| dashboard.teacher | dashboard | | | ✓ | |
+| dashboard.student | dashboard | | | | ✓ |
+| users.read | users | ✓ | ✓ | | |
+| users.create | users | ✓ | ✓ | | |
+| users.update | users | ✓ | ✓ | | |
+| users.delete | users | ✓ | | | |
+| roles.read | roles | ✓ | ✓ | | |
+| roles.manage | roles | ✓ | | | |
+| courses.read | catalog | ✓ | ✓ | ✓ | |
+| courses.manage | catalog | ✓ | ✓ | | |
+| batches.read | batches | ✓ | ✓ | ✓ | |
+| batches.manage | batches | ✓ | ✓ | | |
+| enrollments.manage | batches | ✓ | ✓ | | |
+| classes.read | classes | ✓ | ✓ | ✓ | |
+| classes.manage | classes | ✓ | ✓ | ✓ | |
+| materials.read | materials | ✓ | ✓ | ✓ | |
+| materials.manage | materials | ✓ | ✓ | ✓ | |
+| doubts.answer | doubts | ✓ | ✓ | ✓ | |
+| doubts.ask | doubts | | | | ✓ |
+| enquiries.read | enquiries | ✓ | ✓ | | |
+| enquiries.manage | enquiries | ✓ | ✓ | | |
+| audit.read | audit | ✓ | | | |
+| student.self | student | | | | ✓ |
+
+- `super_admin` always has every permission (enforced in code, not just in the table), and its permission set cannot be edited.
+- Permissions of other roles are editable from the admin "Roles & Permissions" screen (`roles.manage`).
+- A user with `status = 'suspended'` cannot log in, and existing sessions are rejected.
+- Teachers only see/manage batches, classes, materials and doubts for batches where `batches.teacher_id = them` (row-level check in services).
+- Students only see data for batches they are actively enrolled in.
+
+## 4. Auth
+
+- Password hashing: `bcryptjs`, cost 10. Min password length 8.
+- JWT (HS256, secret from env `JWT_SECRET`), expiry 8h, payload `{ sub: userId, role: roleKey }`.
+- Sent as **httpOnly cookie** `vid_token` (`SameSite=Lax`, `Secure` in production). No token in localStorage.
+- Permissions are re-loaded from DB on every request (so changes apply immediately).
+- Login rate-limited: 10 attempts / 15 min per IP.
+- Public registration always creates a `student` (role cannot be chosen by the client).
+
+## 5. API conventions
+
+- Base: `/api/v1`. JSON in, JSON out.
+- Success: `{ "success": true, "data": ..., "meta"?: { page, limit, total } }`
+- Error:   `{ "success": false, "error": { "code": "VALIDATION_ERROR", "message": "...", "details"?: [...] } }`
+- Error codes → HTTP: `VALIDATION_ERROR` 400, `UNAUTHENTICATED` 401, `FORBIDDEN` 403, `NOT_FOUND` 404, `CONFLICT` 409, `BATCH_FULL` 409, `RATE_LIMITED` 429, `INTERNAL_ERROR` 500.
+- List endpoints accept `?page=1&limit=20&search=` (limit max 100).
+- Dates: ISO 8601 strings (UTC). IDs: integers.
+- Field names: snake_case in JSON.
+
+## 6. Endpoints
+
+Legend: 🌐 public · 🔐 logged in · `perm` required permission.
+
+### Health / public
+- 🌐 `GET  /health`
+- 🌐 `GET  /public/categories` → `[{id, slug, name, description}]`
+- 🌐 `GET  /public/courses?category=school|competitive|nursing` → `[{id, slug, title, short_description, level, category_slug, category_name, fee}]`
+- 🌐 `GET  /public/courses/:slug` → course + `subjects:[{id,name}]`
+- 🌐 `POST /public/enquiries` body `{name, phone, email?, course_interest?, message?, type: 'demo'|'contact'}`
+
+### Auth
+- 🌐 `POST /auth/register` `{name, email, phone, password, class_level?, city?}` → user (logs in, sets cookie)
+- 🌐 `POST /auth/login` `{email, password}` → `{user}` + cookie
+- 🔐 `POST /auth/logout`
+- 🔐 `GET  /auth/me` → `{id, name, email, phone, role, role_name, status, permissions:[keys], profile?}`
+- 🔐 `PATCH /auth/me` `{name?, phone?, city?, class_level?, guardian_name?, guardian_phone?}`
+- 🔐 `POST /auth/change-password` `{current_password, new_password}`
+
+### Users (admin)
+- `users.read`   `GET    /users?role=student|teacher|admin|super_admin&status=&search=`
+- `users.read`   `GET    /users/:id`
+- `users.create` `POST   /users` `{name, email, phone, password, role}` (only super_admin may create admin/super_admin)
+- `users.update` `PATCH  /users/:id` `{name?, phone?, role?, status?: 'active'|'suspended'}` (cannot change own role/status; only super_admin may touch admins)
+- `users.delete` `DELETE /users/:id` (cannot delete self)
+
+### Roles & permissions
+- `roles.read`   `GET /roles` → `[{id, key, name, description, is_system, user_count, permissions:[keys]}]`
+- `roles.read`   `GET /permissions` → `[{key, module, description}]`
+- `roles.manage` `PUT /roles/:id/permissions` `{permissions:[keys]}` (refused for super_admin)
+
+### Catalog
+- `courses.read`   `GET /categories`, `GET /courses`, `GET /courses/:id` (with subjects)
+- `courses.manage` `POST /courses` `{category_id, title, slug?, short_description, description, level, fee, is_active}`
+- `courses.manage` `PATCH /courses/:id`, `DELETE /courses/:id`
+- `courses.manage` `POST /courses/:id/subjects` `{name}`, `DELETE /subjects/:id`
+
+### Batches & enrolments
+- `batches.read`   `GET /batches` (teacher: only own) → includes `course_title, teacher_name, enrolled_count, max_students`
+- `batches.read`   `GET /batches/:id` → batch + `students:[{id,name,email,enrollment_id,status}]`
+- `batches.manage` `POST /batches` `{course_id, name, teacher_id?, max_students (1..6, default 6), start_date, schedule_note, status:'planned'|'active'|'completed'}`
+- `batches.manage` `PATCH /batches/:id`, `DELETE /batches/:id`
+- `enrollments.manage` `POST /batches/:id/enrollments` `{student_id}` → 409 `BATCH_FULL` if active enrolments ≥ max_students
+- `enrollments.manage` `DELETE /enrollments/:id`
+
+### Live classes (schedule)
+- `classes.read`   `GET /classes?from=&to=&batch_id=` (teacher: own batches)
+- `classes.manage` `POST /classes` `{batch_id, subject_id?, title, starts_at, duration_min, meeting_url?, is_free}`
+- `classes.manage` `PATCH /classes/:id` (incl. `status:'scheduled'|'live'|'completed'|'cancelled'`, `recording_url?`), `DELETE /classes/:id`
+
+### Materials
+- `materials.read`   `GET /materials?course_id=&subject_id=&type=`
+- `materials.manage` `POST /materials` `{course_id, subject_id?, title, type:'pdf'|'ppt'|'worksheet'|'assignment'|'recording'|'link', url, description?}`
+- `materials.manage` `DELETE /materials/:id`
+
+### Doubts
+- `doubts.answer` `GET /doubts?status=open|answered` (teacher: own batches' courses)
+- `doubts.answer` `POST /doubts/:id/answer` `{answer}`
+
+### Enquiries (website leads)
+- `enquiries.read`   `GET /enquiries?status=new|contacted|converted|closed&type=`
+- `enquiries.manage` `PATCH /enquiries/:id` `{status, notes?}`
+
+### Dashboards
+- `dashboard.admin`   `GET /dashboard/admin` → `{counts:{students,teachers,courses,batches,upcoming_classes,open_doubts,new_enquiries}, recent_enquiries:[], upcoming_classes:[]}`
+- `dashboard.teacher` `GET /dashboard/teacher` → `{batches:[], upcoming_classes:[], open_doubts:number}`
+
+### Student self-service (`student.self`)
+- `GET  /student/dashboard` → `{enrollments_count, upcoming_classes:[], open_doubts, recent_materials:[]}`
+- `GET  /student/courses` → enrolled batches with course + teacher
+- `GET  /student/classes?scope=upcoming|past`
+- `GET  /student/materials?course_id=&subject_id=&type=&search=`
+- `GET  /student/doubts`
+- `POST /student/doubts` `{course_id, subject_id?, question}` (`doubts.ask`; course must be one they are enrolled in)
+
+### Audit
+- `audit.read` `GET /audit-logs` → `[{id, user_name, action, entity, entity_id, meta, ip, created_at}]`
+  Logged actions: login, logout, register, user.create/update/delete, role.permissions.update, course.*, batch.*, enrollment.*, class.*, material.*, doubt.answer, enquiry.update.
+
+## 7. Database (SQLite) — tables
+
+`roles(id, key UNIQUE, name, description, is_system)`
+`permissions(id, key UNIQUE, module, description)`
+`role_permissions(role_id, permission_id, PK(role_id, permission_id))`
+`users(id, name, email UNIQUE COLLATE NOCASE, phone, password_hash, role_id, status DEFAULT 'active', last_login_at, created_at, updated_at)`
+`student_profiles(user_id PK, class_level, city, guardian_name, guardian_phone)`
+`categories(id, slug UNIQUE, name, description, sort_order)`
+`courses(id, category_id, slug UNIQUE, title, short_description, description, level, fee INTEGER (INR), is_active, created_at)`
+`subjects(id, course_id, name)`
+`batches(id, course_id, name, teacher_id NULL, max_students DEFAULT 6 CHECK 1..6, start_date, schedule_note, status, created_at)`
+`enrollments(id, batch_id, student_id, status 'active'|'removed', enrolled_at, UNIQUE(batch_id, student_id))`
+`live_classes(id, batch_id, subject_id NULL, title, starts_at, duration_min, meeting_url, recording_url, is_free, status, created_by, created_at)`
+`materials(id, course_id, subject_id NULL, title, type, url, description, created_by, created_at)`
+`doubts(id, student_id, course_id, subject_id NULL, question, answer, status 'open'|'answered', answered_by, created_at, answered_at)`
+`enquiries(id, name, phone, email, course_interest, message, type, status DEFAULT 'new', notes, created_at)`
+`audit_logs(id, user_id NULL, action, entity, entity_id, meta JSON, ip, created_at)`
+
+Foreign keys ON. Migrations are idempotent SQL (`CREATE TABLE IF NOT EXISTS`).
+
+### Seed data (dev only, `npm run seed`)
+- Categories: `school` (School Education), `competitive` (Competitive Exams), `nursing` (Nursing Education).
+- Courses: Class 6–8 Foundation, Class 9–10 Board Prep, Class 11–12 Medical (PCB), Class 11–12 Non-Medical (PCM), Class 11–12 Commerce, Class 11–12 Arts/Humanities, NEET Complete, JEE Main & Advanced, B.Sc. Nursing, GNM, ANM — each with realistic subjects.
+- Demo accounts (password `Vidyora@123` for all):
+  - `superadmin@vidyora.local` — super_admin
+  - `admin@vidyora.local` — admin
+  - `teacher@vidyora.local` — teacher (assigned to 2 batches)
+  - `student@vidyora.local` — student (enrolled in 2 batches)
+- A few batches, upcoming classes, materials, doubts and enquiries so every screen has data.
+
+## 8. Portal routes (pages)
+
+```
+/portal/                 → redirects by role (or to login)
+/portal/login.html
+/portal/register.html
+/portal/admin/index.html        dashboard
+/portal/admin/users.html        students / teachers / admins (tabs)
+/portal/admin/courses.html      courses + subjects
+/portal/admin/batches.html      batches + enrolments (max 6)
+/portal/admin/classes.html      class schedule
+/portal/admin/materials.html
+/portal/admin/enquiries.html
+/portal/admin/roles.html        roles & permissions matrix (access control)
+/portal/admin/audit.html
+/portal/teacher/index.html      dashboard
+/portal/teacher/batches.html
+/portal/teacher/classes.html
+/portal/teacher/materials.html
+/portal/teacher/doubts.html
+/portal/student/index.html      dashboard
+/portal/student/courses.html
+/portal/student/timetable.html
+/portal/student/materials.html
+/portal/student/doubts.html
+/portal/profile.html            shared profile + change password
+/portal/403.html
+```
+Every portal page calls `GET /auth/me` first; unauthenticated → login (with `?next=`), missing permission → 403 page.
+The sidebar menu is built from the user's permissions (hide what they cannot open).
+Backend checks are the real security; the frontend checks are only for UX.
+
+## 9. Brand & design tokens
+
+- Name: **VIDYORA** — tagline **Learn. Grow. Achieve.**
+- Colours: navy `#17344A` (primary/dark), teal `#1A8C86` (accent), teal-light `#E6F2F1`, ink `#1F2933`, muted `#5B6B7A`, border `#E3E8EE`, background `#F7F9FB`, white, success `#1E8E5A`, warning `#C98A12`, danger `#C0392B`.
+- Font: system stack `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif` (no external font CDNs — works offline).
+- Radius 10px, focus ring visible, WCAG AA contrast, mobile-first, responsive.
+- No external CDNs or trackers anywhere (works fully offline on localhost).
+
+---
+
+# v2 — Enhancements (binding for all parts)
+
+Goal: cover the blueprint's MVP fully — attendance, tests with auto-scoring, notifications, real file uploads,
+password reset, progress & reports, free sessions, editable site settings, working video links.
+Everything in v1 stays valid. New tables/permissions are added by idempotent migrations that also work on an
+existing database (insert missing permissions and grant their defaults only when the permission is newly inserted).
+
+## 10. New permissions
+
+| key | module | super_admin | admin | teacher | student |
+|---|---|---|---|---|---|
+| tests.read | tests | ✓ | ✓ | ✓ | |
+| tests.manage | tests | ✓ | ✓ | ✓ | |
+| tests.take | tests | | | | ✓ |
+| attendance.manage | attendance | ✓ | ✓ | ✓ | |
+| reports.read | reports | ✓ | ✓ | | |
+| notifications.broadcast | notifications | ✓ | ✓ | ✓ | |
+| settings.manage | settings | ✓ | | | |
+
+Teacher scope rules from v1 apply (own batches / courses of own batches). Teacher broadcast only to own batches.
+
+## 11. New / changed tables
+
+```
+class_attendance(id, class_id, student_id, status 'present'|'late'|'absent', joined_at NULL, marked_by NULL,
+                 updated_at, UNIQUE(class_id, student_id))
+tests(id, course_id, batch_id NULL, subject_id NULL, title, type 'chapter'|'weekly'|'monthly'|'mock'|'practice',
+      instructions, duration_min, negative_marks REAL DEFAULT 0, available_from NULL, available_until NULL,
+      status 'draft'|'published'|'closed', show_answers INTEGER DEFAULT 1, created_by, created_at, updated_at)
+test_questions(id, test_id, question, options JSON (2..6 strings), correct_index, marks REAL DEFAULT 4,
+               explanation NULL, sort_order)
+test_attempts(id, test_id, student_id, status 'in_progress'|'submitted', started_at, submitted_at NULL,
+              answers JSON, score REAL, max_score REAL, correct INT, wrong INT, unanswered INT,
+              UNIQUE(test_id, student_id))
+notifications(id, user_id, type, title, body, link NULL, is_read INTEGER DEFAULT 0, created_at)
+password_resets(id, user_id, token_hash, expires_at, used_at NULL, created_at)
+settings(key PRIMARY KEY, value)   -- site settings
+materials  + file_path NULL, file_name NULL, file_size NULL, mime_type NULL, is_downloadable INTEGER DEFAULT 1
+            (url becomes optional when a file is uploaded)
+enquiries.type also allows 'free_session'
+```
+
+## 12. New endpoints (all under /api/v1, same envelope & error codes)
+
+### Auth
+- 🌐 `POST /auth/forgot-password` `{email}` → always 200 `{sent:true}` (no account enumeration). Creates a 30-min
+  single-use token (stored hashed). No email service yet: when NODE_ENV≠production the response also contains
+  `dev_reset_url` (`/portal/reset-password.html?token=...`) and it is logged to the server console.
+- 🌐 `POST /auth/reset-password` `{token, new_password}` → 200; invalid/expired/used → 400 `VALIDATION_ERROR`.
+- `users.update` `POST /users/:id/reset-password` `{new_password}` (same admin-vs-super_admin rules as PATCH).
+
+### Live classes & attendance
+- Creating a class without `meeting_url` auto-generates a Jitsi Meet room
+  `https://meet.jit.si/Vidyora-<random 16 url-safe chars>` (free, works in browser, supports screen share + chat).
+- `classes.manage` `POST /classes/:id/start` → status `live`; `POST /classes/:id/end` → status `completed`.
+- `attendance.manage` `GET /classes/:id/attendance` → `{class, records:[{student_id, name, email, status|null, joined_at}]}`
+  (all active students of the batch).
+- `attendance.manage` `PUT /classes/:id/attendance` `{records:[{student_id, status}]}` (only batch students).
+- `student.self` `POST /student/classes/:id/join` → allowed from 15 min before start until end (or while `live`);
+  records `joined_at` + status `present` (or `late` if > 10 min after start) unless a teacher already marked it;
+  returns `{meeting_url}`. Outside window → 409 `CONFLICT` with a clear message.
+- `student.self` `GET /student/attendance` → `{summary:{total, present, late, absent, percentage}, records:[...]}`
+  (total = completed classes of their batches; unmarked completed classes count as absent).
+
+### Tests (MCQ, auto-scored)
+- `tests.read` `GET /tests?course_id=&batch_id=&status=&search=` → includes `question_count, total_marks, attempt_count`.
+- `tests.read` `GET /tests/:id` → test + `questions` (with correct_index & explanation).
+- `tests.manage` `POST /tests`, `PATCH /tests/:id`, `DELETE /tests/:id`
+- `tests.manage` `POST /tests/:id/questions` `{question, options[], correct_index, marks?, explanation?}`,
+  `PATCH /questions/:id`, `DELETE /questions/:id` — editing questions only while `draft`.
+- `tests.manage` `POST /tests/:id/publish` (needs ≥1 question) · `POST /tests/:id/close`
+- `tests.read` `GET /tests/:id/results` → `{stats:{attempts, average, highest, lowest}, attempts:[{student_id, name, score, max_score, percentage, submitted_at}]}`
+- `tests.take` `GET /student/tests` → `[{id, title, type, course_title, subject_name, duration_min, question_count,
+  total_marks, available_from, available_until, state:'upcoming'|'available'|'in_progress'|'submitted'|'missed', attempt?}]`
+  (published/closed tests of courses they're enrolled in; batch-specific tests only for that batch).
+- `tests.take` `POST /student/tests/:id/start` → creates/resumes attempt; returns `{attempt_id, started_at,
+  ends_at, questions:[{id, question, options, marks}], answers}` — NEVER correct answers. One attempt per test.
+- `tests.take` `PUT /student/tests/:id/answers` `{answers:{"<question_id>": optionIndex|null}}` → autosave.
+- `tests.take` `POST /student/tests/:id/submit` `{answers}` → scores (correct +marks, wrong −negative_marks,
+  unanswered 0), returns result. Submits after ends_at + 60 s grace still score only answers saved before ends_at+grace.
+- `tests.take` `GET /student/tests/:id/result` → score, percentage, counts, and per-question
+  `{question, options, your_answer, correct_index, explanation}` when `show_answers` (else without correct/explanation).
+
+### Notifications (in-app)
+- 🔐 `GET /notifications?unread=1&page=&limit=` → items + `meta.unread_count`
+- 🔐 `POST /notifications/:id/read` · `POST /notifications/read-all`
+- `notifications.broadcast` `POST /notifications/broadcast` `{title, body, link?, audience:'all_students'|'all_teachers'|'everyone'|'batch', batch_id?}`
+- Auto-created on: class scheduled / started / cancelled (batch students), material added (enrolled students of course),
+  doubt answered (student), new doubt (batch teacher), test published (eligible students), enrollment added (student),
+  new enquiry (admins + super_admins).
+
+### Materials — file upload
+- `materials.manage` `POST /materials/upload` multipart (`multer`, pure JS): field `file` + `course_id, subject_id?, title, description?, is_downloadable?`.
+  Max 25 MB. Allowed: pdf, ppt, pptx, doc, docx, xls, xlsx, txt, png, jpg, jpeg, webp, mp4. Type inferred
+  (pdf→pdf, ppt/pptx→ppt, mp4→recording, others→worksheet unless `type` given). Stored in `backend/uploads/materials/<uuid>.<ext>`
+  (git-ignored, NOT a public static folder). Validate extension AND mime.
+- 🔐 `GET /materials/:id/file` → streams the file (inline for pdf/images/video, attachment otherwise) if the user
+  has `materials.read` (teacher: own scope) or is a student enrolled in the course. `?download=1` forces attachment
+  (refused 403 when `is_downloadable=0` for students). Material JSON gains `has_file, file_name, file_size, mime_type, file_url`.
+- Deleting a material deletes its file.
+
+### Progress & reports
+- `student.self` `GET /student/progress` → `{attendance:{...summary}, tests:{attempted, average_percentage,
+  by_subject:[{subject, attempts, average_percentage}]}, classes_completed, recent_results:[...]}`
+- `batches.read` `GET /batches/:id/progress` → `[{student_id, name, attendance_percentage, tests_attempted, average_percentage}]`
+- `users.read` `GET /users/:id/progress` → same shape as student progress (students only).
+- `reports.read` `GET /reports/overview?days=30` → `{registrations_by_day:[{date,count}], enquiries_by_status:{},
+  enquiries_by_type:{}, enrollments_by_course:[{course, count}], classes_by_status:{}, attendance_rate,
+  average_test_percentage, totals:{...}}`
+
+### Enquiries
+- `enquiries.manage` + `users.create` `POST /enquiries/:id/convert` `{email, password?}` → creates a student
+  (temp password generated when omitted and returned once), marks enquiry `converted`, returns `{user, temp_password?}`.
+
+### Settings (site content editable from admin)
+- 🌐 `GET /public/settings` → `{org_name, tagline, contact_phone, contact_email, contact_address, whatsapp,
+  youtube_url, instagram_url, support_hours}` (empty strings when unset)
+- `settings.manage` `GET /settings` · `PUT /settings` `{...same keys}`
+
+### Public free sessions
+- 🌐 `GET /public/free-sessions` → upcoming `is_free` classes `[{id, title, starts_at, duration_min, course_title,
+  category_slug, subject_name}]` (no meeting links, no student data).
+- `POST /public/enquiries` accepts `type:'free_session'` and optional `class_id`.
+
+## 13. New portal pages
+
+```
+/portal/forgot-password.html, /portal/reset-password.html
+/portal/notifications.html                (all roles; bell with unread badge in topbar on every page)
+/portal/admin/tests.html                  list + create; editor at /portal/admin/test-edit.html?id=
+/portal/admin/reports.html                charts (inline SVG, no libraries)
+/portal/admin/announcements.html          broadcast notifications
+/portal/admin/settings.html               site settings (settings.manage)
+/portal/teacher/tests.html, /portal/teacher/test-edit.html?id=, /portal/teacher/announcements.html
+/portal/student/tests.html, /portal/student/test.html?id= (exam UI), /portal/student/result.html?id=
+/portal/student/progress.html, /portal/student/attendance.html
+```
+Plus: attendance modal + Start/End buttons on classes pages; file upload on materials pages; enquiry "Convert to
+student"; batch "Progress" tab; admin user detail shows progress for students; "Reset password" action on users.
+
+## 14. Testing
+
+- `backend/test/` — `npm test` (node:test + fetch) boots the app on a random port with a temp DB (`DB_PATH`) and
+  covers every endpoint group, RBAC denials and scope rules. Never touches `backend/data/vidyora.db`.
+- `qa/` — separate package: browser end-to-end tests (`puppeteer-core` driving the installed Google Chrome),
+  run against an isolated server (port 5055, temp DB). `npm run e2e` from `qa/`.
+
+## 15. v2 backend implementation notes (clarifications — binding)
+
+Details the backend settled where §10–14 were silent. Frontends may rely on them.
+
+- **Materials upload**: the v1 `materials.url` column stays NOT NULL; for uploaded files it is set to the
+  protected `file_url` (`/api/v1/materials/:id/file`). `file_path` is never returned. Only pdf, png, jpg/jpeg, webp, mp4 and txt are served
+  `inline`; everything else (Office files) is always an `attachment`. Content is also
+  checked by magic bytes (a renamed file is rejected with 400). Storage dir overridable with env `UPLOADS_DIR`.
+  `POST /materials` (JSON link) also accepts `is_downloadable`.
+- **Forgot password**: `dev_reset_url` is only present when the email belongs to an active account (dev/test only).
+  Requesting a new link invalidates older unused ones. Rate limit: 10 requests / 15 min per IP (forgot + reset).
+- **Attendance**: student summary/percentage counts completed classes of their active batches **held on/after their
+  enrolment date**. `percentage` is 0 (not null) when total is 0. Join response:
+  `{class_id, meeting_url, attendance_status, joined_at}`; a second join keeps the first `joined_at`.
+  `POST /classes/:id/start` on a cancelled/completed class → 409; `end` on a cancelled class → 409;
+  attendance PUT on a cancelled class → 409. Start also creates a Jitsi room if the class has none.
+- **Upgrade**: on an existing DB, scheduled/live classes whose `meeting_url` is empty or `#` get a Jitsi room.
+- **Tests**: publish with 0 questions → 409 `CONFLICT`; closing a draft → 409. Once any attempt exists,
+  `DELETE /tests/:id` → 409 (close it instead) and `course_id, batch_id, duration_min, negative_marks` cannot change
+  (409). `ends_at = min(started_at + duration, available_until)`. Expired in-progress attempts are auto-submitted with
+  their saved answers the next time the student lists/starts/saves/reads the test. Save after the deadline → 409.
+  Submit response = result shape + `late: boolean`. Result 409 until submitted. `GET /tests/:id/results` also returns
+  `test`, `stats.in_progress`, `stats.average_percentage`, `stats.max_score`; `attempts[]` only lists submitted attempts.
+  Student start response also includes `test:{…no answers…}` and `server_time` (use it to correct the client clock).
+  With `show_answers=1` result questions also carry `is_correct`.
+- **Notifications**: list meta = `{page, limit, total, unread_count}`; `?unread=1` filters. Reading someone
+  else's notification → 404. Broadcast excludes the sender and returns `201 {audience, batch_id, recipients}`.
+  `type` values: `class_scheduled, class_started, class_cancelled, material_added, doubt_answered, doubt_new,
+  test_published, enrollment_added, enquiry_new, announcement`. `link` is a portal path.
+- **Enquiry convert**: body may also override `name`, `phone` (default from the enquiry). Returns
+  `201 {user, enquiry, temp_password?}`. Converting an enquiry already converted through this endpoint → 409;
+  an existing email → 409.
+- **Public free sessions** also return `ends_at, status, course_slug, category_name, teacher_name`.
+  `class_id` on a `free_session` enquiry must be an upcoming free class (else 400).
+- **Settings**: `PUT /settings` is partial; unknown keys → 400; values are strings (`''` clears); emails/URLs/phones validated.
+- **Reports**: `enquiries_by_*`, `classes_by_status`, `attendance_rate`, `average_test_percentage` cover the last
+  `days` (1..365); `enrollments_by_course` is the current active enrolment count. `registrations_by_day` = new
+  student accounts per UTC day (days+1 entries, zero-filled). Response also has `days, from, to`.
+- **Progress**: `by_subject` uses the test's subject (`General` when none). `GET /batches/:id/progress` rows also include
+  `email, classes_total, classes_attended`. `GET /users/:id/progress` on a non-student → 400.
+
+---
+
+# v3 — Blueprint completion & hardening (binding)
+
+Adds what the blueprint asks for that v2 lacked: assignments (subjective work + teacher grading), image doubts,
+class reminders + calendar export, teacher profiles on the website, an AI study assistant (off until a key is set),
+installable app (PWA), CSV exports, and production hardening. v1/v2 stay valid.
+
+## 16. New permissions
+
+| key | module | super_admin | admin | teacher | student |
+|---|---|---|---|---|---|
+| assignments.read | assignments | ✓ | ✓ | ✓ | |
+| assignments.manage | assignments | ✓ | ✓ | ✓ | |
+| assignments.submit | assignments | | | | ✓ |
+| ai.use | ai | ✓ | ✓ | ✓ | ✓ |
+| ai.manage | ai | ✓ | | | |
+| reports.export | reports | ✓ | ✓ | | |
+
+## 17. New / changed tables
+
+```
+assignments(id, course_id, batch_id NULL, subject_id NULL, title, instructions, max_marks REAL DEFAULT 10,
+            due_at, allow_late INTEGER DEFAULT 1, attachment_path NULL, attachment_name NULL, attachment_mime NULL,
+            status 'draft'|'published'|'closed', created_by, created_at, updated_at)
+assignment_submissions(id, assignment_id, student_id, text_answer NULL, file_path NULL, file_name NULL, file_mime NULL,
+            file_size NULL, submitted_at, is_late, status 'submitted'|'graded'|'returned', marks NULL, feedback NULL,
+            graded_by NULL, graded_at NULL, UNIQUE(assignment_id, student_id))
+doubts      + attachment_path, attachment_name, attachment_mime (student image), answer_attachment_* (teacher)
+teacher_profiles(user_id PK, headline, bio, qualification, experience_years, subjects TEXT, avatar_path NULL,
+            is_public INTEGER DEFAULT 0, sort_order)
+users       + avatar_path NULL
+live_classes + reminder_sent_at NULL
+ai_conversations(id, user_id, course_id NULL, subject_id NULL, title, created_at, updated_at)
+ai_messages(id, conversation_id, role 'user'|'assistant', content, input_tokens, output_tokens, created_at)
+ai_usage(user_id, day 'YYYY-MM-DD', requests, input_tokens, output_tokens, PRIMARY KEY(user_id, day))
+settings keys + ai_enabled ('1'|'0'), ai_daily_limit_student (default '20'), ai_daily_limit_staff (default '50'),
+                reminder_minutes_before (default '30')
+```
+
+## 18. New endpoints (under /api/v1)
+
+### Assignments
+- `assignments.read` `GET /assignments?course_id=&batch_id=&status=&search=` (teacher: own scope) → with `submission_count, graded_count`
+- `assignments.read` `GET /assignments/:id` · `assignments.manage` `POST /assignments` (JSON or multipart with optional `attachment`),
+  `PATCH /assignments/:id`, `DELETE /assignments/:id` (409 if submissions exist), `POST /assignments/:id/publish|close`
+- `assignments.read` `GET /assignments/:id/submissions` → all eligible students incl. not-submitted (status `pending`)
+- `assignments.manage` `POST /submissions/:id/grade` `{marks (0..max_marks), feedback?, status:'graded'|'returned'}`
+  (`returned` = student may resubmit)
+- 🔐 `GET /assignments/:id/attachment`, `GET /submissions/:id/file` (owner student, or staff in scope)
+- `assignments.submit` `GET /student/assignments` → `[{..., state:'pending'|'submitted'|'graded'|'returned'|'overdue', submission?}]`
+- `assignments.submit` `POST /student/assignments/:id/submit` multipart `text_answer?` + `file?` (≥ one; pdf/doc/docx/png/jpg/jpeg/webp,
+  25 MB). After due_at: 409 unless allow_late (then is_late=1). Resubmit allowed while status `submitted` (before grading) or `returned`.
+- Notifications: `assignment_published` (students), `assignment_submitted` (teacher), `assignment_graded` (student).
+- Progress endpoints gain `assignments:{total, submitted, graded, average_percentage}`.
+
+### Doubts with images
+- `POST /student/doubts` also accepts multipart with `image` (png/jpg/jpeg/webp, 10 MB).
+- `POST /doubts/:id/answer` also accepts multipart with `attachment` (image/pdf).
+- 🔐 `GET /doubts/:id/attachment` and `/doubts/:id/answer-attachment` (owner student or staff in scope).
+- Doubt JSON gains `has_attachment, has_answer_attachment, attachment_url, answer_attachment_url`.
+
+### Reminders & calendar
+- In-process scheduler (every 60 s; disabled when NODE_ENV=test unless explicitly started) sends `class_reminder`
+  notifications to batch students + teacher `reminder_minutes_before` minutes before start, once per class
+  (`reminder_sent_at`). Also auto-closes tests past `available_until` and marks assignments overdue state (computed).
+- `student.self` `GET /student/calendar.ics` and `classes.read` `GET /classes/calendar.ics` (teacher own) → iCalendar
+  (VEVENT per upcoming/recent class, UID, DTSTART/DTEND UTC, SUMMARY, DESCRIPTION, URL=portal link — no meeting link for
+  privacy unless the requester is enrolled/teacher).
+
+### Teacher profiles & avatars
+- 🔐 `PUT /auth/me/avatar` multipart `avatar` (png/jpg/webp, 2 MB) · `DELETE /auth/me/avatar` · 🌐 `GET /avatars/:userId` (only if
+  the user is a public teacher, or requester logged in) — returns image or 404.
+- Teachers: `GET/PUT /auth/me/teacher-profile` (own; teacher role only).
+- `users.update` `PUT /users/:id/teacher-profile` (incl. `is_public`, `sort_order`).
+- 🌐 `GET /public/teachers` → `[{id, name, headline, bio, qualification, experience_years, subjects[], avatar_url|null}]`
+  (only `is_public=1`, active teachers; no email/phone).
+
+### AI study assistant (Claude API)
+- Backend uses the official `@anthropic-ai/sdk`. Model from env `AI_MODEL` (default `claude-opus-5-5`), key from env
+  `ANTHROPIC_API_KEY` (never stored in DB, never sent to clients). Disabled → every AI endpoint returns 503 `AI_DISABLED`
+  with message, when no key OR setting ai_enabled='0'.
+- 🔐 `GET /ai/status` → `{enabled, reason?, daily_limit, used_today, model}` (model shown only to ai.manage).
+- `ai.use` `GET /ai/conversations` · `POST /ai/conversations` `{course_id?, subject_id?, title?}` (students: only enrolled
+  courses) · `GET /ai/conversations/:id` (own only, with messages) · `DELETE /ai/conversations/:id`
+- `ai.use` `POST /ai/conversations/:id/messages` `{content (1..4000 chars)}` → **streams** Server-Sent Events:
+  `event: delta` `{text}` … `event: done` `{message_id, usage}` or `event: error` `{code, message}`. Daily limit
+  checked before calling (429 `RATE_LIMITED` JSON if exceeded). History sent = last 20 messages.
+- System prompt: VIDYORA tutor; learner's course/class/subject context; explain step by step, age-appropriate, Indian
+  syllabus (CBSE/NEET/JEE/Nursing) aware; admit uncertainty; for exam/test questions currently live, encourage own attempt
+  and give hints not final answers; never claims to be a teacher; suggests "Ask your teacher" for anything unclear; no
+  medical/clinical advice beyond educational content. Stable system prompt first (cache-friendly), context after.
+- `ai.use` `POST /ai/conversations/:id/escalate` `{message_id?}` → creates a teacher doubt (student) prefilled with the
+  question + AI answer excerpt, returns the doubt.
+- `ai.manage` `GET /ai/usage?days=30` → per-day totals + top users.
+- Every assistant message is stored and shown labelled "AI-generated".
+
+### Exports (CSV, UTF-8 with BOM, Excel-friendly)
+- `reports.export`: `GET /exports/users.csv?role=`, `/exports/enquiries.csv`, `/exports/attendance.csv?batch_id=`,
+  `/exports/test-results.csv?test_id=`, `/exports/assignment-grades.csv?assignment_id=`. Teachers may export
+  attendance/test/assignment for their own batches via the same endpoints when they have tests.read/assignments.read
+  (scope enforced). Formula-injection safe (prefix `'` for cells starting with = + - @).
+
+### Hardening
+- `GET /health` adds `db:'ok'`, `version`. Graceful shutdown (SIGINT/SIGTERM closes server + DB).
+- Request id header `X-Request-Id`, included in error logs. Production refuses default/short JWT_SECRET.
+- DB backup script `scripts/backup-db.sh` (sqlite online backup to backend/backups/<timestamp>.db, keeps last 14).
+- Login lockout: 5 failed attempts for one account in 15 min → 15-min lock (423-like: 429 `RATE_LIMITED` with message).
+- Strong password rule for new passwords: ≥8 chars, letter + number.
+
+## 19. New portal pages (v3)
+```
+/portal/admin/assignments.html, /portal/teacher/assignments.html  (shared module) + /portal/{admin,teacher}/assignment.html?id= (detail, submissions, grading)
+/portal/student/assignments.html (list + submit modal with file) 
+/portal/ai.html  (AI study assistant chat for every role with ai.use; course/subject picker, conversation list, streaming answers,
+                  markdown-lite rendering (escaped), "AI-generated" label, "Ask my teacher" button, daily usage meter, disabled state)
+/portal/admin/ai.html (ai.manage: enable toggle, limits, usage chart)
+```
+Plus: doubt image attach (student) + answer attachment (teacher); avatar upload on profile; teacher-profile section
+on profile (teachers) and in admin user drawer; "Add to calendar" (.ics) on student timetable and teacher classes;
+Export CSV buttons on users, enquiries, batch attendance, test results, assignment grades; PWA (manifest.webmanifest,
+service worker caching the app shell only — never API responses, offline page, install prompt button, icons as SVG/PNG).
+
+## 20. Website (v3)
+- `/teachers.html` from `/public/teachers` (cards with avatar or initials), linked in nav/footer/sitemap; home teachers
+  section uses real public profiles when any exist (falls back to current generic cards).
+- PWA manifest + icons for the website too (no service worker needed).
+
+## 21. v3 backend implementation notes (clarifications — binding)
+
+Minimal, documented deviations from §16–18 and how §25 and the security review (HIGH 1 – LOW 12) were implemented.
+⚠ = changes the behaviour of an existing (v1/v2) endpoint — the portal must reflect it.
+
+### Assignments
+- Create/update accept JSON or multipart (`attachment`: pdf/doc/docx/ppt/pptx/xls/xlsx/txt/png/jpg/jpeg/webp, 25 MB);
+  `PATCH` also takes `remove_attachment:true`. Once a submission exists `course_id`/`batch_id` are locked (409) and
+  `max_marks` cannot go below the highest awarded mark (409). `close` on a draft → 409.
+- Teachers: courses they teach; batch-specific assignments only for their own batches (403 otherwise). Submissions list
+  and grading for teachers cover only students of their own batches.
+- Students: drafts and assignments outside their enrolment → 404. Student view has no `submission_count`,
+  `graded_count`, `created_by`; adds `state`, `can_submit`, `submission`. A resubmission replaces text and file (the old
+  file is deleted) and clears marks; `graded` → 409; assignment `closed` → 409.
+- Progress: `GET /student/progress`, `/users/:id/progress` and each row of `/batches/:id/progress` gain
+  `assignments:{total, submitted, graded, average_percentage}`.
+
+### Doubts with images
+- ⚠ Teachers now list/answer only doubts from students enrolled in **their own batches** of the course (previously any
+  doubt in a course they teach). Answering another teacher's student → 403. Attachments: owner student or staff in
+  scope; everyone else 404.
+
+### Reminders & calendar
+- `reminder_minutes_before` is edited via `PUT /settings` (settings.manage, 0..1440, `0` = reminders off) and returned by
+  `GET /settings`; it is **not** in `GET /public/settings`. AI keys are not in either (see `/ai/settings`).
+- Scheduler runs every 60 s in-process (not under NODE_ENV=test); a class is claimed via `reminder_sent_at` before
+  notifying, so it is reminded at most once. Tests past `available_until` are set to `closed`.
+- `.ics` window: 30 days back … 120 days ahead; cancelled classes are included with `STATUS:CANCELLED`.
+  Students' calendars never carry meeting links (review MED 3) — DESCRIPTION/URL point to the portal timetable;
+  teachers get their own batches with links; admins get all classes without links.
+
+### Teacher profiles & avatars
+- Avatars are stored in `users.avatar_path` (`teacher_profiles.avatar_path` is unused). `avatar_url` =
+  `/api/v1/avatars/:userId` (null when none) on `/auth/me`, user views and `/public/teachers`.
+- `GET /avatars/:userId`: public, active teachers for anyone; any user's avatar for signed-in viewers; otherwise 404.
+- `PUT /auth/me/teacher-profile` (teachers only, 403 otherwise) cannot change `is_public`/`sort_order` (400 — strict
+  schema); `PUT /users/:id/teacher-profile` on a non-teacher → 400. Profiles start private (`is_public=0`) except the
+  seeded ones.
+
+### AI study assistant
+- Admin controls live at `GET/PUT /ai/settings` (ai.manage) `{ai_enabled, ai_daily_limit_student, ai_daily_limit_staff}`
+  → also returns `key_configured, model, effort`; not via `PUT /settings`.
+- `GET /ai/status`, `/ai/usage`, `/ai/settings` always answer (status shows `enabled:false, reason:'not_configured'|
+  'disabled_by_admin'`); conversation endpoints and messages return 503 `AI_DISABLED` when disabled. Status also has
+  `remaining_today`. A daily limit of `0` blocks that group. The quota day is the UTC date. Burst limit: 10
+  messages/minute/user (`AI_RATE_LIMIT_PER_MIN`).
+- Course pick: students → enrolled courses, teachers → courses they teach (403 otherwise); `subject_id` must belong to
+  the course (400). Other users' conversations → 404.
+- SSE (`POST /ai/conversations/:id/messages`): `event: delta {text}` …, then `event: done {message_id,
+  user_message_id, content, stop_reason, usage:{input_tokens, output_tokens, cache_read_input_tokens,
+  cache_creation_input_tokens}, ai_generated:true}`. **`done.content` is the stored, authoritative text** — on
+  `stop_reason:'refusal'` it is a friendly decline that replaces whatever was streamed; on `max_tokens` a short
+  "answer was cut short" note is appended (also sent as a final delta). `event: error {code, message}` with code
+  `AI_UNAVAILABLE` (auth/permission/model/connection/5xx), `AI_BUSY` (429/529), `AI_TIMEOUT`, `AI_ERROR` (other);
+  upstream messages and the API key are never forwarded; failed calls are refunded from the daily quota. Comment
+  heartbeats (`: ping`) every 15 s. Pre-stream failures (400/403/404/429/503) are normal JSON errors.
+- Claude call: official SDK `client.beta.messages.stream()` with `model` = `AI_MODEL` (default `claude-opus-5-5`),
+  `max_tokens` = `AI_MAX_TOKENS` (4000), `thinking:{type:'adaptive'}`, `output_config:{effort: AI_EFFORT}` (default
+  `low`). Server-side refusal fallback is on by default (`betas:['server-side-fallback-2026-07-01']`,
+  `fallbacks:'default'` — the reason for the beta namespace); `AI_FALLBACKS=off` disables it. Prompt caching: the
+  stable system prompt is the first system block with `cache_control`; the per-learner context block (role, class
+  level, course, subject, open tests, date — no names/emails/phones) follows it; the newest user turn carries a
+  second breakpoint. `usage.input_tokens` stored = input + cache creation + cache read tokens.
+- `POST /ai/conversations/:id/escalate` needs `doubts.ask` (students) and a conversation with a course (400 otherwise);
+  the doubt text is the last question + an "AI-generated" excerpt of the answer (≤ 2000 chars).
+
+### Exports
+- `users.csv` and `enquiries.csv`: `reports.export` only. `attendance.csv` (reports.export or attendance.manage),
+  `test-results.csv` (or tests.read), `assignment-grades.csv` (or assignments.read): teachers limited to their own
+  batches/courses (403). Every export is audited (`export.<name>`). Rate limit 30 / 15 min / user.
+
+### Hardening (§18) + §25 + review fixes
+- `GET /health` → `{status, db, version, time}` at top level and in `data`; 503 `status:'degraded'` if the DB check fails.
+- Every response has `X-Request-Id` (an incoming one is echoed if it is a safe token); error logs carry it, use the
+  path without query string, are scrubbed of tokens/passwords/cookies, and have stack traces only in development.
+- ⚠ (HIGH 1) `POST /auth/forgot-password` returns `dev_reset_url` only when `DEV_RESET_LINKS=1`, NODE_ENV is not
+  production and the request comes from loopback; reset URLs are never logged. 500 responses say "Something went wrong"
+  unless NODE_ENV=development **and** `DEV_ERRORS=1`. The server refuses the `.env.example` placeholder `JWT_SECRET` in
+  every environment (and weak/short ones in production). `scripts/start.sh` generates `JWT_SECRET` and
+  `APP_ENCRYPTION_KEY` when missing and sets `.env` to 600, `data/` + `uploads/` to 700, DB files 600.
+- ⚠ (HIGH 2) JWTs carry `tv` = `users.token_version`, compared on every request. It is bumped on change-password,
+  reset-password, admin password reset, **logout (ends the user's sessions on all devices)**, suspend, anonymize and role
+  change → old cookies get 401. `POST /auth/change-password` re-issues the cookie for the current session.
+- Login lockout: 5 failed attempts within 15 min → account locked 15 min (429 `RATE_LIMITED` with a message, even with
+  the right password); success resets the counters; admin password reset clears the lock. Audit: `login.failed`,
+  `login.locked`, `login.blocked`. Password strength (≥ 8, a letter and a number) applies to new passwords only
+  (register, change, reset, admin create/reset, convert) — never to login.
+- ⚠ (MED 3) Student class lists (`/student/classes`, `/student/dashboard`) no longer include `meeting_url`,
+  `created_by` or `teacher_id`. `join_url` is the VIDYORA Live portal path (`/portal/live.html?class=ID`) when the
+  provider is `vidyora_live`, otherwise `null`; `meeting_provider`, `join_opens_at` and `can_join` are included. Only
+  `POST /student/classes/:id/join` returns an external/Jitsi link.
+- ⚠ (MED 4) `GET /tests/:id/results` for teachers: `email` is `null` for students outside the teacher's own batches.
+- ⚠ (MED 5) `tests.answers_visibility` `'after_close'` (default) | `'immediately'` | `'never'`; create/update accept it
+  (`show_answers` is still accepted: false → never, true → after_close; responses keep `show_answers` = mode ≠ never).
+  Migration: existing tests with show_answers=0 → never, others → after_close. Student results reveal
+  `correct_index`/`explanation`/`is_correct` only when allowed and add `test.answers_visibility`,
+  `test.answers_visible`, `test.answers_available_at`. The seeded "Breathing" test is closed so its answers show.
+- ⚠ (MED 6) `DELETE /batches/:id` → 409 when it has enrolments, attendance, test attempts or submissions (mark it
+  completed instead).
+- (MED 7) The CSRF check runs for every /api request before any route (and so before multer), so multipart uploads are covered. Rules: non-GET/HEAD/OPTIONS
+  requests need `Origin` (or `Referer`) equal to the server origin or one of `ALLOWED_ORIGINS`; with neither header the
+  request is rejected only if it carries the session cookie (server-to-server calls without cookies keep working).
+  403 `FORBIDDEN`, message starts with `CSRF_REJECTED`.
+- (LOW 8) All responses: `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Permissions-Policy: camera=(self),
+  microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()`, Referrer-Policy
+  strict-origin-when-cross-origin, HSTS in production. Website pages add `frame-src https://www.youtube-nocookie.com`;
+  portal pages add `media-src 'self' blob:`. Served user files: `nosniff`, `CSP: sandbox`, `Cache-Control: private,
+  no-store`.
+- ⚠ (LOW 10) `DELETE /courses/:id` → 409 when recordings exist; otherwise stored material/assignment/submission/doubt
+  files of the course are deleted with it.
+- (LOW 11) `enquiries.converted_user_id` records the created account (backfilled from v2 notes); a second conversion → 409.
+- The global `/api/v1` limit (2000 requests / 15 min, `API_RATE_LIMIT`) is keyed per signed-in user (taken from a validly
+  signed session cookie) and falls back to the client IP for anonymous requests, so users behind one NAT are not throttled together.
+- ⚠ (LOW 12) Uploads are rate-limited (60 multipart requests / 15 min / user, `UPLOAD_RATE_LIMIT`). `TRUST_PROXY`
+  (default `loopback`). Dashboard "upcoming classes" include live classes that have not ended. Broadcast `link` must be
+  a portal path starting with `/portal/` (400 otherwise).
+- §25.7 `GET /auth/me/export` → JSON attachment of the user's own data (account, profiles, enrolments, attendance,
+  attempts, submissions, doubts, notifications, AI conversations/usage, own activity log; no password hash or other
+  users' data). `POST /users/:id/anonymize` (users.delete; super admin for admin accounts; not self; not the last super
+  admin; 409 if already) replaces name/email/phone, removes avatar, guardian/city, teacher profile, AI history,
+  notifications and reset tokens, randomises the password, suspends the account and keeps academic records.
+- Backups: `scripts/backup-db.sh [db]` → `VACUUM INTO backend/backups/vidyora-<UTC timestamp>.db` (integrity-checked,
+  mode 600, newest 14 kept; `BACKUP_DIR`, `BACKUP_KEEP` override). Back up `uploads/` and `.env` separately.
+
+---
+
+# v4 — VIDYORA Live, recordings, YouTube, security & privacy (binding)
+
+## 22. VIDYORA Live (built-in live classroom)
+
+- Setting `meeting_provider`: `'vidyora_live'` (default) | `'jitsi'`. With `vidyora_live`, joining a class opens
+  `/portal/live.html?class=<id>` (no third party). A class may still carry a custom external `meeting_url`, which then wins.
+- Media: WebRTC **mesh** (≤ 6 students + teacher + optional admin observer). ICE servers from env `ICE_SERVERS` (JSON array;
+  default `[]` — works on the same machine/LAN; document adding STUN/TURN for internet use).
+- Signaling: WebSocket `GET /api/v1/live/ws?class_id=<id>` using the `ws` package attached to the HTTP server.
+  Upgrade is authenticated with the `vid_token` cookie (same JWT + suspended check) and **Origin must equal the server's
+  own origin** (reject otherwise). Allowed: batch teacher (host), users with `classes.manage` in scope (host/observer),
+  actively enrolled students — only within the join window (15 min before start → end) or while `live`.
+  Capacity: `max_students` students + staff; extra → close with reason. Kicked users can't rejoin that class.
+- Protocol (JSON messages, server validates type/size ≤ 64 KB, rate-limited per socket):
+  `welcome{self, peers[], room_state}`, `peer_joined`, `peer_left`, `signal{to, data}` (relayed only inside the room),
+  `chat{text ≤ 1000}` (persisted in `class_chat_messages(id, class_id, user_id, text, created_at)`), `hand{raised}`,
+  `media_state{audio, video, screen}`, host-only: `mute{user_id}`, `mute_all`, `kick{user_id}`, `lock{locked}`,
+  `start_class`, `end_class`, `recording{state:'started'|'stopped'}`, whiteboard `wb{op}` (strokes/clear; host may allow students).
+  Students waiting before the teacher starts see a waiting screen; `start_class` sets status `live`, `end_class` → `completed`
+  and closes the room.
+- Participation: `class_participation(id, class_id, user_id, joined_at, left_at, seconds)`; first student join marks attendance
+  present/late using the v2 rules (never overrides a teacher's manual mark). Peer lists expose only `{user_id, name, role}`
+  — never emails/phones.
+- `GET /classes/:id/chat` (staff in scope, or enrolled student) → messages.
+
+## 23. Recordings
+
+Permissions (new): `recordings.read` (super_admin, admin, teacher-scope), `recordings.manage` (super_admin, admin, teacher-own),
+`recordings.record` (super_admin, admin, teacher), `recordings.publish` (super_admin, admin), `youtube.manage` (super_admin).
+
+```
+recordings(id, class_id NULL, batch_id NULL, course_id, subject_id NULL, title, description,
+           source 'live_capture'|'upload'|'external', status 'recording'|'processing'|'ready'|'failed',
+           file_path NULL, file_name NULL, mime NULL, size_bytes, duration_sec NULL, external_url NULL,
+           visibility 'enrolled'|'staff'|'public', consent_confirmed INTEGER, created_by, recorded_at, created_at,
+           updated_at, retention_until NULL, deleted_at NULL,
+           youtube_video_id NULL, youtube_url NULL, youtube_privacy NULL, youtube_status NULL
+             ('queued'|'uploading'|'published'|'failed'), youtube_error NULL, youtube_published_at NULL)
+recording_views(id, recording_id, user_id, viewed_at)
+```
+- Live capture (teacher browser composes stage + tiles + mixed audio into one MediaRecorder stream, webm):
+  `recordings.record` `POST /recordings` `{class_id, title?, consent_confirmed:true, mime}` → `{id}`;
+  `PUT /recordings/:id/chunks/:index` (raw body ≤ 16 MB, strictly sequential index, only creator, only while `recording`);
+  `POST /recordings/:id/complete {duration_sec}` → `ready` (+ notification `recording_ready` to enrolled students, and
+  sets the class `recording_url` to the portal player). `POST /recordings/:id/abort`. Scheduler marks `recording` rows idle > 2 h as `failed`.
+- Upload: `recordings.manage` `POST /recordings/upload` multipart `file` (mp4/webm/mov/m4a, ≤ 2 GB, streamed to disk) + meta.
+- External: `POST /recordings/external {url (https only), ...}` (e.g. Drive/YouTube link).
+- Manage: `GET /recordings?course_id=&batch_id=&class_id=&status=&source=&search=` (scope), `GET /recordings/:id`,
+  `PATCH /recordings/:id {title, description, visibility, retention_until, youtube_url}`, `DELETE /recordings/:id`
+  (removes file), `GET /recordings/storage` → `{bytes, count, quota_bytes}` (setting `recording_quota_gb`, default 50).
+  Retention: setting `recording_retention_days` (0 = keep); scheduler deletes expired (audit logged).
+- Playback: 🔐 `GET /recordings/:id/stream` with HTTP **Range** (206) support; allowed for staff in scope, and students
+  enrolled (active) in the recording's batch (or course when no batch) when `visibility='enrolled'` and status `ready`.
+  Headers: `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`,
+  inline disposition. Each first view per user/day → `recording_views` (+ audit `recording.view`).
+- Student: `GET /student/recordings?course_id=&search=` (ready, visible to them).
+- Consent: starting a capture requires `consent_confirmed: true`; every participant sees a persistent "REC" indicator and a
+  one-time notice; students joining while recording see it too.
+
+## 24. YouTube channel connection
+
+- OAuth 2.0 (Google), configured by the super admin in the portal — no code change needed:
+  `youtube.manage` `GET /youtube/status` → `{configured, connected, channel:{id,title,thumbnail_url}|null, connected_at, redirect_uri}`;
+  `PUT /youtube/config {client_id, client_secret}` (secret write-only, never returned);
+  `GET /youtube/connect` → 302 to Google consent (scopes `youtube.upload` + `youtube.readonly`, `access_type=offline`,
+  `prompt=consent`, CSRF `state` + PKCE stored server-side, 10-min expiry);
+  `GET /youtube/callback` → exchanges the code, stores the refresh token, reads the channel, redirects to
+  `/portal/admin/youtube.html?connected=1` (or `?error=`); `POST /youtube/disconnect` (revokes + deletes tokens).
+  Redirect URI = `<origin>/api/v1/youtube/callback` (shown on the page for copy into Google Cloud Console).
+- Secrets at rest (client secret, refresh/access tokens) are encrypted with AES-256-GCM using env `APP_ENCRYPTION_KEY`
+  (32-byte hex/base64). Dev: start.sh generates one into `.env` if missing. Production refuses to start without it.
+- Publish: `recordings.publish` `POST /recordings/:id/youtube {title, description, privacy:'private'|'unlisted'|'public',
+  checklist:{teacher_consent, no_student_personal_data, not_paid_content}}` — all three must be `true` (blueprint rule);
+  only `ready` recordings with a local file. Runs in an in-process job queue using the YouTube Data API v3 **resumable
+  upload**; status `queued→uploading→published|failed` visible via `GET /recordings/:id` ; notification to the requester.
+  `public` + `visibility='public'` makes it appear on the website.
+- Manual alternative: paste a YouTube link (`youtube_url`) in `PATCH /recordings/:id`.
+- 🌐 `GET /public/videos` → `[{id, title, description, youtube_video_id, course_title, category_slug, published_at}]`
+  (only public YouTube videos whose recording visibility is `public`). Website embeds with `youtube-nocookie.com` behind a
+  click-to-load facade (no third-party request until the visitor clicks). CSP `frame-src https://www.youtube-nocookie.com`
+  on website pages only.
+- Testability: base URLs overridable by env (`GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `YOUTUBE_API_BASE`,
+  `YOUTUBE_UPLOAD_BASE`) so tests use a local mock Google server.
+
+## 25. Security & privacy (no data leaks) — requirements for every part
+
+1. Least data: public endpoints never return emails, phones, user ids of students, meeting links, or file paths. Students
+   never receive other students' email/phone (live room and batch views show names only). Teachers see contact details
+   only for students in their own batches.
+2. CSRF: state-changing requests with cookie auth must carry a same-origin `Origin` (or `Referer`) header — otherwise 403
+   `FORBIDDEN` (`CSRF_REJECTED` message). WebSocket upgrades check Origin too.
+3. Headers: CSP (self only; website adds youtube-nocookie frame-src; portal live page allows `media-src 'self' blob:`),
+   `frame-ancestors 'none'`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` camera/microphone/
+   display-capture = self only, HSTS in production. Served user files: `nosniff`, `CSP: sandbox`, never SVG/HTML.
+4. Logs never contain passwords, tokens, cookies, reset links (production), OAuth codes, or file contents; error responses
+   never include stack traces outside development.
+5. Rate limits: login, register, forgot/reset, enquiries, AI, chat/WebSocket messages, uploads.
+6. Secrets: `.env` git-ignored and created with mode 600; `backend/data`, `uploads`, `recordings`, `backups` git-ignored and
+   outside static roots; no secrets in the frontend bundle or API responses.
+7. Personal data rights (India DPDP Act-friendly): 🔐 `GET /auth/me/export` → JSON of the user's own data; `users.delete`
+   `POST /users/:id/anonymize` → removes PII but keeps aggregate academic records; privacy page describes recordings & AI.
+8. Audit: logins, permission changes, recording views/deletes/publishes, exports, YouTube connect/disconnect, anonymize.
+
+## 26. New portal pages (v4)
+```
+/portal/live.html?class=<id>        live classroom (all roles allowed by §22)
+/portal/admin/recordings.html, /portal/teacher/recordings.html   manage (shared module) ; /portal/recording.html?id= player
+/portal/student/recordings.html     recorded lessons library
+/portal/admin/youtube.html          connect channel, status, publish queue
+```
+
+## 27. v4 backend implementation notes (clarifications — binding)
+
+Details the backend settled where §22–24 were silent. Frontends may rely on them.
+
+**Code layout**: `modules/live` (REST + `live.ws.js` signaling), `modules/recordings`, `modules/youtube`,
+`utils/crypto.js` (AES-256-GCM), `utils/jobs.js` (in-process FIFO queue), `utils/appSettings.js`, `utils/meeting.js`,
+`db/migrate-v4.js`, `db/seed-v4.js` (+ `db/fixtures/sample-lesson.webm`, a real 4-s clip recorded with Chrome's MediaRecorder),
+`src/realtime.js` (hooks run for every `app.listen()` server: WebSocket, scheduler, upload resume, production key check).
+
+### Joining a class / settings
+- Class JSON (every endpoint using the class shape, incl. `/student/classes`, dashboards) gains `join_url` and
+  `meeting_provider: 'vidyora_live'|'jitsi'|'external'`. **Portal: open `join_url`.** `meeting_url` keeps its v2 meaning
+  (auto-generated Jitsi rooms are still created and stored so switching the provider back to Jitsi needs no data change).
+  A non-auto (custom) `meeting_url` always wins (`external`). `POST /student/classes/:id/join` also returns `join_url`, `meeting_provider`.
+- v4 settings are **not** in the public `/settings` object: `settings.manage` `GET /settings/media` →
+  `{meeting_provider, recording_quota_gb, recording_retention_days}`; `PUT /settings/media` (partial; provider
+  `vidyora_live|jitsi`, quota 1..100000 GB, retention 0..3650 days). 🔐 `GET /live/config` → `{meeting_provider, ice_servers,
+  ws_path, max_message_bytes, chat_max_chars}` for any logged-in user.
+- 🔐 `GET /live/classes/:id` → `{id, title, starts_at, ends_at, duration_min, status, batch_name, course_title, subject_name,
+  teacher_name, can_join, reason, role}` (pre-join screen; 403 for people outside the class, never a meeting link).
+
+### WebSocket `ws(s)://<host>/api/v1/live/ws?class_id=<id>`
+- HTTP-level refusals (before the handshake): `403` Origin missing / not the server's own origin (or one of
+  `ALLOWED_ORIGINS` / `PUBLIC_ORIGIN`), `401` no / invalid session or suspended account (the REST `authenticate`
+  middleware is reused), `400` bad `class_id`.
+- Room-level refusals happen after the handshake: server sends `{type:'error', code, message, fatal:true}` then closes:
+  `4403` FORBIDDEN (not in class) / KICKED · `4404` class not found · `4409` CONFLICT (outside window, cancelled, ended) ·
+  `4423` ROOM_LOCKED (students only) · `4008` ROOM_FULL (students > batch `max_students`; staff > 3) · `4001` REPLACED (same
+  user opened another window — the old socket is closed) · `4000` CLASS_ENDED (room closed) · `4429` sustained flooding ·
+  `1009` frame > 64 KB.
+- Roles: `host` (the batch teacher with classes.manage), `observer` (unscoped staff with classes.manage, e.g. admins —
+  same moderation powers as the host), `student`. Hosts/observers may join any time the class is scheduled/live; students
+  only in the v2 window. Kicks are persisted (`class_room_bans`), so the student cannot rejoin that class.
+- Server → client:
+  `welcome{self:{user_id,name,role}, peers:[{user_id,name,role,hand,media:{audio,video,screen}}], room_state, ice_servers,
+  chat_history:[chat…last 50], wb_history:[op…]}` ·
+  `room_state{room_state}` where `room_state = {class_id, title, status, starts_at, ends_at, locked, recording,
+  wb_students_allowed, host_present}` · `peer_joined{peer}` · `peer_left{user_id, reason:'left'|'kicked'|'replaced'|'ended'}` ·
+  `signal{from, data}` · `chat{id, user_id, name, role, text, created_at}` (also echoed to the sender) · `hand{user_id, raised}` ·
+  `media_state{user_id, audio, video, screen}` · `mute{user_id, by}` (the target should mute itself) · `mute_all{by}` ·
+  `kicked{by, message}` · `recording{state, by, room_state}` · `wb{user_id, op}` · `class_ended{by?, room_state}` ·
+  `pong{t}` · `error{code, message, fatal?}`.
+- Client → server: `signal{to:user_id, data:{…}}` (only to peers in the same room; student↔student only while `live` →
+  else `error NOT_LIVE`; unknown target → `PEER_NOT_FOUND`), `chat{text}` (trimmed, 1..1000 chars, 5 burst then 1 per 2 s),
+  `hand{raised}`, `media_state{audio,video,screen}`, `wb{op}` (`op.kind:'clear'` host only; students only when allowed),
+  `ping`; host/observer only: `mute{user_id}`, `mute_all`, `kick{user_id}` (students only), `lock{locked}`,
+  `wb_allow{allowed}`, `start_class`, `end_class`, `recording{state:'started'|'stopped'}` (started needs recordings.record).
+  Non-moderators get `error FORBIDDEN`. General rate limit: 200 burst, 60 msg/s; > 50 drops → close 4429.
+- `start_class`/`end_class` call the same service as `POST /classes/:id/start|end` (notifications, audit `via:'live'`).
+  Rooms of classes ended/cancelled through REST are closed by a 30-s sweep.
+- Attendance: a student's successful join marks `present`/`late` exactly like v2 join (never overriding a teacher's mark).
+  `class_participation` gets one row per socket session (`seconds` on leave). Staff (attendance.manage, scope):
+  `GET /classes/:id/participation` → `{class_id, participants:[{user_id, name, role, first_joined_at, last_left_at, seconds,
+  sessions, online}], room}`. `GET /classes/:id/chat?after_id=&limit=` → `[{id, user_id, name, role:'student'|'host'|'staff', text, created_at}]`.
+- No TURN server is bundled: `ICE_SERVERS` (JSON array of RTCIceServer) is passed to clients in `welcome`/`/live/config`.
+
+### Recordings
+- Extra columns (beyond §23): `chunk_count`, `last_chunk_at`, `youtube_title`, `youtube_description`, `youtube_requested_by`.
+  Files: `<UPLOADS_DIR>/recordings/<uuid>.<ext>`; `file_path` is never returned.
+- Recording JSON (staff): all §23 columns except `file_path` + `has_file, stream_url (null unless ready with file),
+  player_url ('/portal/recording.html?id='), course_title, category_slug, subject_name, batch_name, class_title,
+  class_starts_at, created_by_name, view_count`. Students get a reduced shape (no consent/YouTube error/creator ids/view counts).
+  `GET /recordings/:id` works for staff in scope **and** eligible students (player page).
+- Live capture: `POST /recordings` (`recordings.record`) needs class scope (teacher: own batch), class not cancelled/completed,
+  `mime` base type `video/webm|audio/webm|video/mp4|audio/mp4` (codecs allowed); one active capture per class (409).
+  `PUT /recordings/:id/chunks/:index` raw body (`application/octet-stream`), ≤ 16 MB (env `RECORDING_CHUNK_MAX_BYTES`) else 400;
+  creator only (403, even for admins); index must equal the number of chunks received (409 `Out-of-order chunk: expected index N`);
+  chunk 0 must start with a WebM (EBML) / MP4 header (400); empty body 400; quota exceeded 409; rate 60 chunks/min/user.
+  Response `{id, next_index, size_bytes}`. `POST …/complete {duration_sec?}` (creator) → `ready`, sets class `recording_url` to
+  the player path, notifies (`recording_ready`, link = player path). `POST …/abort` (creator or manager) → `failed`, file removed.
+- Upload: multipart `file` + `class_id | batch_id | course_id` (one required; class → batch → course derived), `subject_id?,
+  title, description?, visibility?, duration_sec?, recorded_at?, consent_confirmed?`. mp4/webm/mov/m4a; extension + MIME +
+  magic bytes checked; > 2 GB (env `RECORDING_UPLOAD_MAX_BYTES`) → 400; streamed to disk by multer; 30 uploads/h/user.
+- External: same target fields + `url` (https only). YouTube URLs are recognised (`youtube_video_id`, status `published`).
+- `visibility:'public'` can only be set by users with `recordings.publish` (403 otherwise). Students see `enrolled` and `public`
+  recordings of their active batch (or course when the recording has no batch); `staff` never.
+- `PATCH youtube_url` accepts YouTube watch/youtu.be/embed/shorts/live links (400 otherwise), `null` clears all YouTube fields;
+  pasted links have `youtube_privacy = null`.
+- Delete = soft delete (`deleted_at`, file removed, class `recording_url` cleared if it pointed to it); deleted rows are 404.
+- Stream: Range via `res.sendFile` (206 / 416 JSON); headers `Cache-Control: private, no-store`, `nosniff`,
+  `Content-Security-Policy: sandbox`, `Cross-Origin-Resource-Policy: same-origin`, inline disposition. External → 409; not ready → 409.
+  `GET /recordings/:id/views` (staff) → `[{user_id, name, role, views, last_viewed_at}]`.
+- `GET /recordings/storage` → `{bytes, count, quota_bytes, free_bytes}`.
+- Retention: `retention_until` is set at creation from `recording_retention_days` (0 = none) and is editable by PATCH; the
+  scheduler (every 60 s, not in tests) soft-deletes rows past it (audit `recording.retention_delete`) and fails captures with no
+  chunk for 2 h (`recording.stale_failed`, partial file removed). Changing the setting does not touch existing recordings.
+- Notification types added: `recording_ready`, `youtube_published`, `youtube_failed`.
+- Audit actions: `recording.start|complete|abort|upload|external|update|delete|view|publish|retention_delete|stale_failed`,
+  `youtube.config|connect.start|connect|connect.failed|disconnect`, `live.kick`.
+
+### YouTube
+- Tables: `youtube_account` (single row: client_id, `*_enc` secrets, channel), `oauth_states` (state stored as SHA-256,
+  PKCE verifier encrypted, redirect_uri, user, 10-min expiry; consumed on first use even when invalid; only the user who started
+  the flow can finish it).
+- `GET /youtube/status` → `{configured, connected, client_id, has_client_secret, channel, connected_at, redirect_uri, queue}`.
+  `PUT /youtube/config {client_id, client_secret?}` (secret optional when one is already stored; changing the client id drops
+  the tokens). `GET /youtube/connect` → 302 to Google, or `?format=json` → `{auth_url}`.
+- Callback errors redirect to `/portal/admin/youtube.html?error=` `invalid_state | access_denied | google_error | missing_code |
+  no_refresh_token | no_channel | token_exchange_failed | forbidden`; not logged in → `/portal/login.html?next=…`.
+  Responses carry `Referrer-Policy: no-referrer`.
+- Redirect URI = env `PUBLIC_ORIGIN` (if set) else the request origin, + `/api/v1/youtube/callback`.
+- `POST /recordings/:id/youtube` → **202** with the recording (`youtube_status:'queued'`); title 3..100 chars, description ≤ 5000;
+  409 when not ready / no local file / already queued, uploading or published / channel not connected. Failed uploads may be retried.
+  The job refreshes the access token when it expires within 60 s, uploads with the resumable protocol, and on 5xx/network errors
+  queries the session (`Content-Range: bytes */size`) and resumes (4 attempts). 4xx → `failed` with Google's message.
+  Pending uploads are re-queued at boot (restart from byte 0). Category 27 (Education), `selfDeclaredMadeForKids:false`.
+- 🌐 `GET /public/videos` → `[{id, title, description, youtube_video_id, course_title, category_slug, subject_name, published_at}]`
+  (`Cache-Control: public, max-age=300`); `id` is the recording id (not a person).
+- Extra env: `GOOGLE_OAUTH_REVOKE_URL` (default `https://oauth2.googleapis.com/revoke`), `YOUTUBE_RETRY_BASE_MS`, `PUBLIC_ORIGIN`,
+  `ICE_SERVERS`, `RECORDING_UPLOAD_MAX_BYTES`, `RECORDING_CHUNK_MAX_BYTES`, `LIVE_SWEEP_MS`.
+- `APP_ENCRYPTION_KEY`: 64 hex chars or base64 of 32 bytes. Without it, development/test derive a key from `JWT_SECRET`
+  (HKDF-SHA256) — changing JWT_SECRET then makes stored YouTube secrets unreadable (re-enter them). Production refuses to start.

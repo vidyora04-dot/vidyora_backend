@@ -1,0 +1,16 @@
+{
+  "name": "vidyora-qa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "VIDYORA browser end-to-end tests (puppeteer-core + installed Google Chrome) against an isolated server",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "e2e": "node run-e2e.js"
+  },
+  "dependencies": {
+    "puppeteer-core": "^26.0.0"
+  }
+}

@@ -1,0 +1,35 @@
+import { z } from 'zod';
+import { id, opt, nullable, text, bool, isoDateTime, safeUrl } from '../../utils/schemas.js';
+
+const status = z.enum(['scheduled', 'live', 'completed', 'cancelled']);
+const duration = z.coerce.number({ message: 'Must be a number' }).int().min(15, 'At least 15 minutes').max(300, 'At most 300 minutes');
+
+export const classesQuery = z.object({
+  from: opt(isoDateTime),
+  to: opt(isoDateTime),
+  batch_id: opt(id),
+  course_id: opt(id),
+  status: opt(status),
+}).loose();
+
+export const createClassSchema = z.object({
+  batch_id: id,
+  subject_id: nullable(id),
+  title: text(150, 3),
+  starts_at: isoDateTime,
+  duration_min: duration.default(60),
+  meeting_url: nullable(safeUrl),
+  is_free: bool.default(false),
+});
+
+export const updateClassSchema = z.object({
+  batch_id: opt(id),
+  subject_id: nullable(id),
+  title: opt(text(150, 3)),
+  starts_at: opt(isoDateTime),
+  duration_min: opt(duration),
+  meeting_url: nullable(safeUrl),
+  recording_url: nullable(safeUrl),
+  is_free: opt(bool),
+  status: opt(status),
+}).refine((d) => Object.values(d).some((v) => v !== undefined), 'Nothing to update');

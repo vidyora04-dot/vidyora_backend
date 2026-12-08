@@ -1,0 +1,42 @@
+import { Router } from 'express';
+import { apiNotFound } from './middleware/notFound.js';
+import authRoutes from './modules/auth/auth.routes.js';
+import usersRoutes from './modules/users/users.routes.js';
+import rolesRoutes from './modules/roles/roles.routes.js';
+import catalogRoutes from './modules/catalog/catalog.routes.js';
+import batchesRoutes from './modules/batches/batches.routes.js';
+import classesRoutes from './modules/classes/classes.routes.js';
+import materialsRoutes from './modules/materials/materials.routes.js';
+import doubtsRoutes from './modules/doubts/doubts.routes.js';
+import enquiriesRoutes from './modules/enquiries/enquiries.routes.js';
+import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
+import studentRoutes from './modules/student/student.routes.js';
+import auditRoutes from './modules/audit/audit.routes.js';
+import attendanceRoutes from './modules/attendance/attendance.routes.js';
+import testsRoutes from './modules/tests/tests.routes.js';
+import notificationsRoutes from './modules/notifications/notifications.routes.js';
+import reportsRoutes from './modules/reports/reports.routes.js';
+import settingsRoutes from './modules/settings/settings.routes.js';
+import liveRoutes from './modules/live/live.routes.js'; // v4 §22 (WebSocket attached in src/realtime.js)
+import recordingsRoutes from './modules/recordings/recordings.routes.js'; // v4 §23
+import youtubeRoutes from './modules/youtube/youtube.routes.js'; // v4 §24
+import { v3Routes } from './routes-v3.js'; // v3 §16–18
+import { healthHandler } from './health.js';
+
+const api = Router();
+
+// Contract: GET /health → { "status": "ok" } (also wrapped-compatible: success flag added).
+api.get('/health', healthHandler); // v3: adds db + version, 503 when the database is unreachable
+
+for (const r of v3Routes) api.use(r); // before v1/v2 so /classes/calendar.ics wins over /classes/:id
+
+for (const r of [authRoutes, usersRoutes, rolesRoutes, catalogRoutes, batchesRoutes, classesRoutes, materialsRoutes,
+  doubtsRoutes, enquiriesRoutes, dashboardRoutes, studentRoutes, auditRoutes,
+  attendanceRoutes, testsRoutes, notificationsRoutes, reportsRoutes, settingsRoutes]) {
+  api.use(r);
+}
+for (const r of [liveRoutes, recordingsRoutes, youtubeRoutes]) api.use(r); // v4
+
+api.use(apiNotFound);
+
+export default api;
