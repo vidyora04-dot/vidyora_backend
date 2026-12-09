@@ -10,7 +10,7 @@ export function requestId(req, res, next) {
   const incoming = req.get('x-request-id');
   req.id = incoming && /^[\w.:-]{1,64}$/.test(incoming) ? incoming : crypto.randomUUID();
   res.set('X-Request-Id', req.id);
-  requestContext.run({ id: req.id }, next); // §34: log lines written while handling this request carry its id
+  requestContext.run({ id: req.id, method: req.method }, next); // §34: log lines written while handling this request carry its id
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -39,7 +39,7 @@ export function csrfGuard(req, res, next) {
   }
   const reject = () => next(new ApiError('FORBIDDEN', 'CSRF_REJECTED: cross-site request blocked. Reload the page and try again.'));
   if (source) return isAllowedOrigin(req, source) ? next() : reject();
-  if (req.cookies?.[config.cookieName]) return reject();
+  if (req.cookies?.[config.cookieName] || req.cookies?.vid_2fa) return reject(); // §35: the 2FA challenge cookie too
   return next();
 }
 

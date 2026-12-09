@@ -1,5 +1,6 @@
 // Read single site settings with typed fallbacks (v4 keys: meeting_provider, recording_quota_gb, recording_retention_days).
 import { db } from '../db/connection.js';
+import { requestContext } from './logger.js';
 
 export const V4_SETTING_DEFAULTS = {
   meeting_provider: 'vidyora_live',
@@ -8,9 +9,16 @@ export const V4_SETTING_DEFAULTS = {
 };
 
 export function getSetting(key) {
+  // §34.x: memoised for the duration of ONE read-only (GET/HEAD) request — list endpoints call meetingProvider() once
+  // per class row. Never across requests, so an edit is visible to the next request at once, on every instance.
+  const ctx = requestContext.getStore();
+  const memo = ctx && (ctx.method === 'GET' || ctx.method === 'HEAD') ? ctx : null;
+  if (memo?.settings?.has(key)) return memo.settings.get(key);
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   const v = row?.value;
-  return v === undefined || v === null || v === '' ? (V4_SETTING_DEFAULTS[key] ?? '') : String(v);
+  const out = v === undefined || v === null || v === '' ? (V4_SETTING_DEFAULTS[key] ?? '') : String(v);
+  if (memo) (memo.settings ||= new Map()).set(key, out);
+  return out;
 }
 
 export const meetingProvider = () => (getSetting('meeting_provider') === 'jitsi' ? 'jitsi' : 'vidyora_live');

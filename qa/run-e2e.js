@@ -36,7 +36,7 @@ const PORT = process.env.E2E_PORT ? Number(process.env.E2E_PORT) : await freePor
 const ORIGIN = `http://localhost:${PORT}`;
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const ARTIFACTS = ensureDir(path.resolve(process.env.E2E_ARTIFACTS || path.join(QA_ROOT, 'artifacts')));
-const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security', 'resilience', 'integration', 'livesession'];
+const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security', 'security2fa', 'resilience', 'integration', 'livesession', 'analytics'];
 
 if (PORT === 5000) { console.error('Refusing to run on port 5000 (that is the live dev server).'); process.exit(2); }
 if (!fs.existsSync(CHROME)) { console.error(`Chrome not found at ${CHROME}. Set CHROME_PATH.`); process.exit(2); }

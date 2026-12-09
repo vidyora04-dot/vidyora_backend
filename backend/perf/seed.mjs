@@ -127,6 +127,19 @@ transaction(() => {
     fixtures.students.push({ id: sid, email: `perf.student${students.indexOf(sid)}@perf.test`, test_id: t?.tid ?? null, qids: t?.qids ?? [] });
   }
 });
+// §35 tracked sessions (when present): signed-in VUs need a live `sessions` row and the `sid` claim in their JWT.
+const sessionCols = new Set(db.prepare("SELECT name FROM pragma_table_info('sessions')").all().map((r) => r.name));
+if (sessionCols.has('user_id')) {
+  const now = new Date().toISOString();
+  const vals = { token_version: 0, created_at: now, last_seen_at: now, expires_at: iso(DAY), ip: '10.0.0.0/24', user_agent: 'perf', auth_method: 'password' };
+  const cols = ['user_id', ...Object.keys(vals).filter((c) => sessionCols.has(c))];
+  const ins = db.prepare(`INSERT INTO sessions (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+  transaction(() => {
+    for (const u of [...fixtures.students, ...fixtures.teachers]) {
+      u.sid = Number(ins.run(u.id, ...cols.slice(1).map((c) => vals[c])).lastInsertRowid);
+    }
+  });
+}
 db.exec('PRAGMA optimize');
 
 const count = (t) => db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;

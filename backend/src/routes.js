@@ -21,19 +21,23 @@ import liveRoutes from './modules/live/live.routes.js'; // v4 §22 (WebSocket at
 import recordingsRoutes from './modules/recordings/recordings.routes.js'; // v4 §23
 import youtubeRoutes from './modules/youtube/youtube.routes.js'; // v4 §24
 import emailRoutes from './modules/email/email.routes.js'; // v5 §28.1
+import securityRoutes from './modules/security/security.routes.js'; // §35 2FA + sessions
 import { v3Routes } from './routes-v3.js'; // v3 §16–18
 import { healthHandler, readyHandler } from './health.js';
 import { openapiHandler } from './openapi.js';
+import { metricsHandler } from './metrics.js';
 
 const api = Router();
 
 // Contract: GET /health → { "status": "ok" } (also wrapped-compatible: success flag added).
 api.get('/health', healthHandler); // v3: adds db + version, 503 when the database is unreachable
 api.get('/health/ready', readyHandler); // §34 readiness: DB writable, schema current, uploads writable; 503 while draining
+api.get('/metrics', metricsHandler); // §34.6 Prometheus text; loopback (un-proxied) or Bearer METRICS_TOKEN only, else 404
 api.get('/openapi.yaml', openapiHandler); // §34 docs/openapi.yaml — only outside production or with DOCS_PUBLIC=1
 
 for (const r of v3Routes) api.use(r); // before v1/v2 so /classes/calendar.ics wins over /classes/:id
 
+api.use(securityRoutes); // §35 (before users/settings: /users/:id/sessions, /settings/security)
 for (const r of [authRoutes, usersRoutes, rolesRoutes, catalogRoutes, batchesRoutes, classesRoutes, materialsRoutes,
   doubtsRoutes, enquiriesRoutes, dashboardRoutes, studentRoutes, auditRoutes,
   attendanceRoutes, testsRoutes, notificationsRoutes, reportsRoutes, settingsRoutes]) {

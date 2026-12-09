@@ -1,6 +1,6 @@
 import { db, transaction } from '../../db/connection.js';
 import { ApiError } from '../../utils/ApiError.js';
-import { permissionsForRole } from '../auth/auth.service.js';
+import { permissionsForRole, invalidatePermissionCache } from '../auth/auth.service.js';
 
 function shape(role) {
   return {
@@ -39,6 +39,7 @@ export function setPermissions(roleId, keys) {
     const ins = db.prepare('INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)');
     for (const k of unique) ins.run(role.id, known.get(k));
   });
+  invalidatePermissionCache(); // §35 perf cache: edits apply immediately in this instance
   const updated = shape(db.prepare(`${ROLE_SQL} WHERE r.id = ?`).get(roleId));
   const added = updated.permissions.filter((k) => !before.includes(k));
   const removed = before.filter((k) => !updated.permissions.includes(k));

@@ -8,8 +8,16 @@
 #   docker compose up -d --build              # app only (nginx runs on the host, see deploy/nginx.conf)
 #   docker compose --profile turn up -d       # app + coturn TURN server (deploy/coturn/turnserver.conf)
 #   docker compose --profile scale up -d      # §34: primary (5000) + 3 workers (5001-5003) sharing DB + uploads;
-#                                             #      set RATE_LIMIT_INSTANCES=4 in backend/.env and enable the worker
-#                                             #      lines of both upstreams in deploy/nginx.conf (docs/DEPLOY.md "Scaling")
+#                                             #      set RATE_LIMIT_INSTANCES=4 in backend/.env (→ shared SQLite rate-limit
+#                                             #      store, one budget for all) and enable the worker lines of both
+#                                             #      upstreams in deploy/nginx.conf (docs/DEPLOY.md "Scaling")
+#
+# §34.6 metrics: GET /api/v1/metrics answers only un-proxied loopback connections INSIDE a container (docker port
+# publishing makes host connections arrive from the bridge gateway, not loopback). To scrape from the host or a
+# Prometheus container set METRICS_TOKEN (>= 16 chars, e.g. openssl rand -hex 24) in backend/.env and send
+# "Authorization: Bearer <token>" to 127.0.0.1:5000-5003. Quick look: docker compose exec app node -e \
+#   "fetch('http://127.0.0.1:5000/api/v1/metrics').then(r=>r.text()).then(console.log)"
+
 name: vidyora
 
 # §34: every app container restarts on crash (restart: unless-stopped) and is health-checked on /api/v1/health/ready.
@@ -86,19 +94,24 @@ services:
       PORTAL_DIR: /app/portal
       NPM_CONFIG_CACHE: /tmp/.npm
       INSTANCE_ROLE: worker
+      INSTANCE_ID: w1               # log field "instance" + metrics label (distinct per container)
       LOG_FORMAT: json
   app-w2:
     <<: *app
     profiles: ["scale"]
     container_name: vidyora-app-w2
     ports: ["127.0.0.1:5002:5000"]
-    environment: *worker-env
+    environment:
+      <<: *worker-env
+      INSTANCE_ID: w2
   app-w3:
     <<: *app
     profiles: ["scale"]
     container_name: vidyora-app-w3
     ports: ["127.0.0.1:5003:5000"]
-    environment: *worker-env
+    environment:
+      <<: *worker-env
+      INSTANCE_ID: w3
 
   # Optional TURN relay for VIDYORA Live (needed for many mobile / office networks).
   # Host networking because TURN uses a wide UDP port range. Edit deploy/coturn/turnserver.conf first.

@@ -1227,7 +1227,7 @@ AsyncLocalStorage adds `request_id` to every log line written during a request. 
 
 ### 34.3 Database (migrate-v6.js, `PRAGMA user_version = 6`)
 Pragmas: WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` (`DB_BUSY_TIMEOUT_MS`, 5 s), `temp_store=MEMORY`,
-`journal_size_limit` 64 MB; `PRAGMA optimize` at start-up and shutdown. 18 indexes from the query audit (each cited in
+`journal_size_limit` 64 MB; `PRAGMA optimize` at start-up and shutdown. 20 indexes from the query audit (each cited in
 migrate-v6.js). Tables: `health_probe` (readiness write check), `rate_limits` (shared limiter store).
 
 ### 34.4 Resilience
@@ -1240,12 +1240,63 @@ supervisor restart). SQLITE_BUSY/LOCKED → 503 `SERVICE_UNAVAILABLE`.
 
 ### 34.5 Horizontal scale (one host)
 `INSTANCE_ROLE=primary|worker` (default primary): only the primary runs the v3 scheduler, recording maintenance and
-resumes YouTube uploads. Rate limits with N instances: `RATE_LIMIT_INSTANCES=N` gives each process 1/N of every
-budget (default; nginx spreads users evenly); `RATE_LIMIT_STORE=sqlite` keeps one exact shared budget in the DB (one
-write per limited request — measurably slower under heavy load). Login lockout/throttles live in the DB already. Live rooms are in memory:
+resumes YouTube uploads. Rate limits with N instances (§34.7): `RATE_LIMIT_INSTANCES=N` (N > 1) → one exact shared
+budget in the DB by default (one UPSERT per limited request); `RATE_LIMIT_STORE=memory` gives each process 1/N of every
+budget instead. Login lockout/throttles live in the DB already. Live rooms are in memory:
 nginx routes `/api/v1/live/ws?class_id=` and `GET /api/v1/live/classes/:id` with `hash … consistent` on the class id;
 room closes triggered through REST on another instance apply within the live sweep interval (30 s).
 docker-compose profile `scale` (primary + 3 workers), deploy/nginx.conf upstreams, systemd unit in docs/DEPLOY.md 14b.
+
+### 34.6 Metrics (`GET /api/v1/metrics`, `src/metrics.js`)
+Prometheus text 0.0.4 for one instance. Families: `vidyora_http_requests_total{method,route,status}` (499 = client
+aborted), `vidyora_http_request_duration_seconds{method,route}` (buckets 5 ms…10 s incl. 0.3/0.5 s = the read/write
+targets), `vidyora_http_requests_in_flight`, `vidyora_load_shed_requests_total{reason}`, `vidyora_load_shed_admit_ratio`,
+`vidyora_request_deadline_exceeded_total`, `nodejs_eventloop_lag_seconds{quantile}` + `_max_seconds` (since the previous
+scrape), `nodejs_eventloop_utilization`, heap/RSS/CPU, `vidyora_ws_sockets`, `vidyora_live_rooms`, `vidyora_live_peers`,
+`vidyora_jobs_queue_depth`/`_running`/`_total{outcome}`, `vidyora_password_hash_queue_depth`,
+`vidyora_circuit_breaker_state{name}` (0 closed, 1 half-open, 2 open) + failures/rejected, `vidyora_public_cache_requests_total`,
+`vidyora_rate_limit_shared_store`, `vidyora_db_size_bytes{file=main|wal}`, `vidyora_build_info{version,role,instance}`.
+- `route` is the Express route TEMPLATE (`/api/v1/batches/:id`) or one of `(static)`, `(unmatched)`, `(shed)`, `(other)`
+  (cap 1000 series) — never a concrete URL, query, id, email or IP. No PII in any label.
+- Access: un-proxied loopback (socket 127.0.0.0/8 or ::1 AND no `X-Forwarded-For`/`X-Real-IP`/`Forwarded`) or
+  `Authorization: Bearer $METRICS_TOKEN` (≥ 16 chars, constant-time compare); otherwise the plain 404 `NOT_FOUND` of an
+  unknown route. Never shed (critical path). deploy/nginx.conf denies `~* ^/api/v1/metrics/?$` publicly.
+- Contract: additive route only (documented in docs/openapi.yaml, security `metricsToken`).
+
+### 34.7 Review notes (platform hardening, second pass) — binding
+- **Rate limits, multi-instance**: `RATE_LIMIT_INSTANCES > 1` now selects the shared SQLite store by default (exact
+  budgets across instances); `RATE_LIMIT_STORE=memory|sqlite` overrides. Store statements are prepared lazily (a fresh
+  DB used to crash at boot because limiters are built before `migrate()`). The global API limiter fails open on a store
+  error (`passOnStoreError`); the security limiters (login, reset, register …) fail closed. The global API limiter
+  (hit on every request) uses `BatchedSqliteRateLimitStore`: counts in memory, merges deltas into `rate_limits` in ONE
+  transaction per instance per `RATE_LIMIT_FLUSH_MS` (1 s) — the per-request UPSERT made 4 instances contend for the
+  write lock ~1 000×/s (SQLite's busy wait blocks the event loop). Overshoot ≤ one flush interval of traffic on the other
+  instances. All other limiters keep the exact per-request store.
+- **Indexes** (migrate-v6, still `user_version = 6`, created idempotently on start): + `idx_audit_logs_action_created`
+  `audit_logs(action, created_at)` and `idx_audit_logs_entity_created` `audit_logs(entity, created_at)` for §36
+  `GET /audit-logs/facets` and the audit filters (covering skip-scan instead of a 365-day table range read).
+- **Background jobs run on the primary only**: a YouTube publish requested through a worker is left `queued` and picked
+  up by the primary every `YOUTUBE_PICKUP_MS` (15 s) (`queueWaitingUploads`). Previously the worker ran it locally and a
+  primary restart re-queued the same row → duplicate upload. `src/utils/instance.js` holds `isPrimary()`.
+- **Circuit breaker**: only the call holding the half-open trial slot may release it (a slow call started while closed
+  used to free the slot → concurrent trials). Manual API is ticketed: `const t = cb.allow(); … cb.success(t) /
+  cb.failure(err, t) / cb.release(t)`. `status().rejected` counts fail-fast calls.
+- **Password pool**: a worker that exits mid-job (crash/OOM/terminate) finishes the job on the main thread and is
+  replaced; 5 unexpected exits → main-thread mode. Fixed an unref race that could let the process exit with a job running.
+- **Logger**: fields can no longer overwrite `time`/`level`/`msg`; free-text `Bearer …` is redacted; fields named
+  `otp`/`totp`/`mfa`/`recovery_code`/`private_key`/`signature` are redacted (in addition to password/token/secret/…).
+  Jobs log through the structured logger.
+- **nginx**: the WebSocket location re-declares `Host`/`X-Forwarded-*`/`X-Real-IP`/`X-Request-Id` (a `proxy_set_header`
+  in a location drops all inherited ones — live clients appeared as 127.0.0.1). Workers get distinct `INSTANCE_ID`s.
+- **Performance**: `db.prepare(sql)` returns a cached statement for identical SQL (LRU `STMT_CACHE_SIZE`=500;
+  `db.prepareUncached` for statements that need per-statement flags or `iterate()`); `getSetting()` is memoised per
+  GET request; the teacher doubt scope uses a row-value `IN` (index-driven, was a full scan of `doubts`); the public
+  cache is no longer cleared by hot non-public writes (exam answers, notifications, AI, chunks, login/logout, live).
+- The shedder admits `/api/v1/metrics` like health; monotonic counters `shedTotal`, `shedByReason`, `deadlineTotal`,
+  `abandoned` feed the metrics.
+- **Measured capacity** (docs/OPERATIONS.md §7/§8): one instance serves ≈ 650–700 req/s on a 2013 4-core laptop and
+  sheds the rest of the 10k-users/min model (admitted p95 74 ms); 4 instances pass it (read p95 46 ms, write p95 50 ms,
+  4 % shed, 0 non-503 5xx). Production sizing for 10k users/min: one 4-vCPU / 8 GB VPS with the `scale` profile.
 
 ## 35. Account security (2FA, sessions) — binding
 
@@ -1321,9 +1372,86 @@ same when `/auth/me` says `two_factor_setup_required`.
 - Rows expired/revoked more than 30 days ago are purged at the owner's next login.
 - Live rooms: `revalidatePeers` also drops peers whose session was revoked/expired (close 4001 `SESSION_ENDED`, within
   one sweep).
+- Perf: `authenticate` does one indexed user query (users PK + roles + user_totp) plus the session PK lookup; role
+  permissions come from a per-process cache invalidated by `PUT /roles/:id/permissions` in the same instance and
+  refreshed after `PERMISSION_CACHE_TTL_MS` (default 30 s; `0` = off) — so with several instances a permission edit
+  reaches the other instances within ≤ 30 s.
 
 ### 35.5 Audit actions
-`login.2fa_challenge`, `login` (meta `{method}`), `2fa.verify.failed`, `2fa.locked`, `2fa.blocked`, `2fa.setup`,
+`login.2fa_challenge`, `login` (meta `{mfa:'none'|'totp'|'recovery_code'}`), `2fa.verify.failed` (meta `{kind:'code'|'replay'|'recovery_code'|'reauth'}`), `2fa.locked`, `2fa.blocked`, `2fa.setup`,
 `2fa.enable`, `2fa.disable`, `2fa.recovery_code.used`, `2fa.recovery_codes.regenerate`, `session.revoke`,
 `session.revoke_others`, `user.session.revoke`, `user.sessions.revoke_all`, `user.2fa.reset`,
 `settings.security.update`. Meta never contains codes, secrets, URIs or tokens.
+
+## 36. Analytics & operations pages — binding
+
+Closes the §33 open items (no UI for participation / recording views) and adds admin insights, audit filters and a
+system-health overview. Code: `backend/src/modules/reports/insights.service.js`, `src/utils/dateRange.js`, audit +
+exports modules; portal `pages/shared/{insights,participation,recording-viewers,charts}.js`,
+`pages/admin/{audit,system-health}.js`, `assets/css/analytics.css`. Tests: `backend/test/analytics.test.js`,
+`qa/specs/analytics.js`.
+
+### 36.1 API additions (additive; all documented in docs/openapi.yaml)
+- **Date ranges** (`from` / `to`, shared `utils/dateRange.js`): ISO 8601 date or date-time like every other date (§31);
+  inclusive; a date-only `to` means the end of that UTC day; `from > to` → 400. The portal sends IST day boundaries
+  (`YYYY-MM-DDT00:00:00+05:30` … `T23:59:59.999+05:30`).
+- `audit.read` `GET /audit-logs` gains `from` / `to` (with the existing `action` prefix, `entity`, `user_id`, `search`).
+- `audit.read` `GET /audit-logs/facets` → `{actions:[{value,count}], entities:[{value,count}]}` of the last 365 days
+  (filter suggestions; index range scan on `created_at`).
+- `GET /exports/audit-logs.csv` — **super_admin only** (`audit.read` + role check; an admin granted `audit.read` can read
+  but not export → 403). Same filters as the list, newest first, max 50 000 rows (`X-Export-Truncated: 1` when cut).
+  Columns: ID, Time (IST), Time (UTC), User, Email, Action, Entity, Entity ID, IP, Details (JSON). Audited as
+  `export.audit-logs` (meta: query, rows).
+- `GET /exports/participation.csv?class_id=` (`reports.export` or `attendance.manage`; teachers: own batches → 403
+  otherwise; unknown class 404). One row per active student of the batch plus anyone else who joined the live room:
+  attendance mark (`not marked` when none), first join / last leave (IST and UTC), minutes, sessions, still connected.
+  Audited as `export.participation`. Both CSVs use `utils/csv.js` (BOM, CRLF, formula-injection guard).
+- `reports.read` `GET /reports/insights?from&to&course_id&batch_id` → aggregates only (no names/emails/phones; assignment
+  titles are the only text). Defaults: last 30 days; span ≤ 366 days (400 beyond). Unknown course/batch → 404.
+  **Scope**: admins all batches (narrowed by course / batch; a batch outside the course gives empty numbers);
+  a teacher holding `reports.read` (not granted by default) only ever sees own batches — another teacher's
+  `batch_id` → 403. Response:
+  `attendance {bucket:'day'|'week', rate, classes, expected, attended, series:[{period_start, classes, expected, attended, rate|null}]}`
+  (completed classes, present + late over active enrolments as in `/reports/overview`; IST days, zero-filled;
+  IST weeks starting Monday when the range is > 62 days) ·
+  `test_scores {attempts, average_percentage, pass_rate, pass_mark:40, buckets[10]:{min,max,label,count}}` (submitted
+  attempts; negative scores count as 0 %) ·
+  `assignments {assignments, expected, submitted, late, on_time, rate, items[≤20]}` (published/closed assignments due in
+  the range; expected = active students of the batch, or of the course's scoped batches for course-wide ones) ·
+  `active_students {enrolled, active_7d, active_30d, rate_7d, rate_30d, as_of}` (relative to now; activity = login,
+  live join, test start, submission, recording view, doubt — one UNION ALL pass) ·
+  `doubts {answered, average_hours, median_hours, p90_hours, within_24h_rate, open, oldest_open_hours}` (teacher scope
+  rule of `GET /doubts`). Each metric is a single aggregate query; rates are `null` when the denominator is 0.
+- No new endpoint for system health: the page reads `/health/ready`, `/health`, `/email/status` (+ outbox failed/queued
+  totals), `/recordings/storage` (+ failed/processing totals), `/youtube/status` (+ failed uploads), `/ai/status`. It does
+  not use `/metrics`.
+
+### 36.2 Portal
+- **Participation** (attendance.manage): "Participation" button next to "Attendance" on the admin/teacher classes lists
+  and "Live participation" in the attendance sheet (opens on top). Merges `GET /classes/:id/participation` with the
+  attendance roster: students who did not join are listed; staff/observers shown with their role; IST times; summary
+  (joined x of n, average time, in the room now); Export CSV.
+- **Recording viewers** (recordings.read/manage): "Viewers" card on `/portal/recording.html` — unique viewers, views (one
+  per person per day), last viewed, "x of n enrolled students watched" + not-watched list (when `batches.read`);
+  "Views" column on the recordings list links to it. Students never see it.
+- **Audit log**: search, action (datalist from facets), entity (select), user (search `/users`, needs `users.read`; or
+  click a user in the table), IST From/To dates, removable chips, filters kept in the URL, "Clear filters"; Export CSV
+  button only for super_admin (link follows the filters).
+- **Insights** on the admin dashboard (reports.read; also on the teacher dashboard if a teacher is granted it): period
+  (7/30/90 days, 12 months, custom IST dates), course and batch filters; KPI tiles; attendance trend line chart,
+  score-distribution column chart, per-assignment submission bars, active-student bars, doubt response stats, assignment
+  table. Charts are dependency-free SVG (`charts.js` `lineChart` new) with `role="img"`, `<title>/<desc>` and a
+  "Show as table" fallback; null periods break the line.
+- **System health** `/portal/admin/system-health.html` (menu "System health", `settings.manage` = super_admin by
+  default): overall banner + cards Server & database / Email / Recordings storage / YouTube / AI with
+  green (Healthy) · amber (Needs attention) · red (Down) · grey (Not set up / turned off) — always text + icon. Rules:
+  ready 503/unreachable → red, > 1.5 s → amber; outbox-only mail, failed mail in the outbox or > 20 queued → amber;
+  storage ≥ 75 % or failed recordings → amber, ≥ 90 % → red; YouTube configured but not connected or failed uploads →
+  amber; AI without API key → amber, turned off by admin → grey. Auto-refresh every 60 s while visible.
+
+### 36.3 Open items
+- `reports.read` stays admin-only by default; `GET /reports/overview` is **not** teacher-scoped, so granting teachers
+  `reports.read` also shows them org-wide overview numbers (insights are scoped).
+- "Active students" counts sessions only through `last_login_at` (latest login) plus activity tables; reading materials
+  is not tracked.
+- Audit facets scan up to 365 days of `audit_logs` per call (no `action` index; fine for ~10⁶ rows).

@@ -2,15 +2,16 @@
 //  - WebSocket signaling for VIDYORA Live (/api/v1/live/ws)
 //  - production refuses to start without APP_ENCRYPTION_KEY (secrets at rest)
 //  - outside tests, on the primary instance only (§34 INSTANCE_ROLE=primary|worker, default primary):
-//    recordings maintenance scheduler + resume interrupted YouTube uploads
+//    recordings maintenance scheduler + resume interrupted YouTube uploads + pick up uploads queued by workers
 import { attachLiveSignaling } from './modules/live/live.ws.js';
 import { assertEncryptionReady } from './utils/crypto.js';
 import { logger } from './utils/logger.js';
 import { startRecordingScheduler, stopRecordingScheduler } from './modules/recordings/recordings.scheduler.js';
-import { resumePendingUploads } from './modules/youtube/youtube.service.js';
+import { resumePendingUploads, queueWaitingUploads } from './modules/youtube/youtube.service.js';
+import { isPrimary } from './utils/instance.js';
 
-/** §34: only the primary instance runs schedulers and resumes background jobs; workers serve requests only. */
-export const isPrimary = () => (process.env.INSTANCE_ROLE || 'primary') !== 'worker';
+/** §34: only the primary instance runs schedulers and background jobs; workers serve requests only. */
+export { isPrimary };
 
 export function attachServerHooks(server) {
   if (process.env.NODE_ENV === 'production') assertEncryptionReady(); // throws → server does not start
@@ -23,7 +24,12 @@ export function attachServerHooks(server) {
     } catch (err) {
       logger.error('youtube uploads could not be resumed', { error: err });
     }
-    server.on('close', stopRecordingScheduler);
+    // Uploads requested through a worker are only marked 'queued' in the DB; the primary picks them up here.
+    const pickup = setInterval(() => {
+      try { queueWaitingUploads(); } catch (err) { logger.error('youtube pickup failed', { error: err }); }
+    }, Number(process.env.YOUTUBE_PICKUP_MS) || 15_000);
+    pickup.unref();
+    server.on('close', () => { stopRecordingScheduler(); clearInterval(pickup); });
   }
   return server;
 }

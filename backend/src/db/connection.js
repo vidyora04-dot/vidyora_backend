@@ -19,6 +19,32 @@ db.exec('PRAGMA synchronous = NORMAL;');
 db.exec('PRAGMA temp_store = MEMORY;');
 db.exec('PRAGMA journal_size_limit = 67108864;');
 
+// §34.x prepared-statement cache. node:sqlite has no statement cache: every db.prepare(sql) re-parses and re-plans the
+// SQL (~25–60 µs each, ×5–15 queries per request — measured as a top CPU cost under load). Services call
+// db.prepare(sameSql) on every request, so prepare() returns a cached StatementSync for identical SQL text (LRU,
+// STMT_CACHE_SIZE, default 500). Safe because the API is synchronous: get()/all()/run() finish before anything else
+// runs on this connection. Do not call setReadBigInts()/setAllowBareNamedParameters()/iterate() on a statement obtained
+// from db.prepare (they would leak into other callers) — use db.prepareUncached(sql) for that.
+const STMT_CACHE_SIZE = Number(process.env.STMT_CACHE_SIZE ?? 500);
+const stmtCache = new Map();
+const rawPrepare = db.prepare.bind(db);
+db.prepareUncached = rawPrepare;
+if (STMT_CACHE_SIZE > 0) {
+  db.prepare = (sql) => {
+    let st = stmtCache.get(sql);
+    if (st) {
+      stmtCache.delete(sql); // LRU: move to the end
+      stmtCache.set(sql, st);
+      return st;
+    }
+    st = rawPrepare(sql);
+    if (stmtCache.size >= STMT_CACHE_SIZE) stmtCache.delete(stmtCache.keys().next().value);
+    stmtCache.set(sql, st);
+    return st;
+  };
+}
+export const statementCacheSize = () => stmtCache.size;
+
 /** Run fn inside a transaction; rolls back on throw. Nested calls join the outer transaction. */
 export function transaction(fn) {
   if (db.isTransaction) return fn();

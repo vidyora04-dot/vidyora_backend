@@ -2,7 +2,7 @@ import { verifySession } from '../utils/sessionToken.js';
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { config } from '../config/env.js';
 import { fail } from '../utils/response.js';
-import { SqliteRateLimitStore, useSharedStore, rateLimitInstances } from './rateLimitStore.js';
+import { SqliteRateLimitStore, BatchedSqliteRateLimitStore, useSharedStore, rateLimitInstances } from './rateLimitStore.js';
 
 const handler = (message) => (req, res) => fail(res, 429, 'RATE_LIMITED', message);
 
@@ -24,6 +24,16 @@ export const loginLimiter = rateLimit({
   limit: share(10),
   skipSuccessfulRequests: true,
   handler: handler('Too many login attempts. Please try again in 15 minutes.'),
+});
+
+/** §35 2FA codes (verify / setup / enable / disable / regenerate): 10 failed requests / 15 min per IP. */
+export const twoFactorLimiter = rateLimit({
+  ...base,
+  ...store('twofa'),
+  windowMs: 15 * 60 * 1000,
+  limit: share(Number(process.env.TWO_FACTOR_RATE_LIMIT) || 10),
+  skipSuccessfulRequests: true,
+  handler: handler('Too many verification attempts. Please try again in 15 minutes.'),
 });
 
 export const registerLimiter = rateLimit({
@@ -69,7 +79,9 @@ const sessionKey = (req) => {
 /** Every /api/v1 request: 2000 / 15 min per signed-in user, else per IP (`API_RATE_LIMIT`). */
 export const apiLimiter = rateLimit({
   ...base,
-  ...store('api'),
+  // §34.x: hit on EVERY request → write-batched shared store (one transaction per instance per second), not one
+  // cross-process UPSERT per request (see BatchedSqliteRateLimitStore).
+  ...(useSharedStore() ? { store: new BatchedSqliteRateLimitStore('api') } : {}),
   windowMs: 15 * 60 * 1000,
   limit: share(Number(process.env.API_RATE_LIMIT) || 2000),
   keyGenerator: sessionKey,

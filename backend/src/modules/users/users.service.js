@@ -42,7 +42,8 @@ export function list({ role, status }, { search, limit, offset, page }) {
     SELECT u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.created_at, u.updated_at, u.avatar_path,
            r.key AS role, r.name AS role_name, sp.class_level, sp.city,
            (SELECT COUNT(*) FROM enrollments e WHERE e.student_id = u.id AND e.status = 'active') AS active_enrollments,
-           (SELECT COUNT(*) FROM batches b WHERE b.teacher_id = u.id) AS batch_count
+           (SELECT COUNT(*) FROM batches b WHERE b.teacher_id = u.id) AS batch_count,
+           EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL) AS two_factor_enabled
     FROM users u JOIN roles r ON r.id = u.role_id
     LEFT JOIN student_profiles sp ON sp.user_id = u.id
     ${w}
@@ -50,7 +51,7 @@ export function list({ role, status }, { search, limit, offset, page }) {
     LIMIT ? OFFSET ?`).all(...params, limit, offset);
   // avatar_url / has_avatar like GET /users/:id (QA §31); the storage path itself is never returned.
   return {
-    rows: rows.map(({ avatar_path, ...r }) => ({ ...r, avatar_url: avatarUrl(r.id, avatar_path), has_avatar: !!avatar_path })),
+    rows: rows.map(({ avatar_path, ...r }) => ({ ...r, two_factor_enabled: !!r.two_factor_enabled, avatar_url: avatarUrl(r.id, avatar_path), has_avatar: !!avatar_path })),
     meta: pageMeta({ page, limit }, total),
   };
 }

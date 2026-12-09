@@ -42,6 +42,8 @@ Useful events: `server listening`, `shutdown started/complete`, `load shedding o
 | `GET /api/v1/health` | Liveness: process up, DB answers `SELECT 1`. `{status:'ok', db, version, time}`; 503 `degraded` if the DB is unreachable. Shape unchanged since v1. | uptime monitors |
 | `GET /api/v1/health/ready` | Readiness: DB **writable** (tiny upsert into `health_probe`), schema at the latest version (`PRAGMA user_version` ≥ 6), uploads dir writable. 200 `{status:'ready', checks:{db, migrations, uploads}}`, else 503 `not_ready` with the failing check. Also 503 while the process drains on SIGTERM. Never shed by the overload guard. | Docker healthcheck, load balancers, deploy scripts |
 
+| `GET /api/v1/metrics` | Prometheus text for this instance (§34.6): `vidyora_http_requests_total{method,route,status}`, `vidyora_http_request_duration_seconds` (buckets incl. 0.3/0.5 s = the read/write targets), `nodejs_eventloop_lag_seconds`, heap/RSS, `vidyora_ws_sockets`, `vidyora_live_rooms`, `vidyora_jobs_queue_depth`, `vidyora_load_shed_requests_total{reason}`, `vidyora_circuit_breaker_state{name}` (0/1/2), `vidyora_db_size_bytes{file}`. Route **templates** only — no ids, URLs, emails or IPs. Only un-proxied loopback or `Bearer METRICS_TOKEN`; else 404; nginx denies it publicly. Never shed. | Prometheus/Grafana, ad-hoc `curl` on the host (docs/DEPLOY.md 14c) |
+
 Graceful shutdown (SIGTERM/SIGINT, `docker stop`, `systemctl stop`): readiness → 503, schedulers stop, the server
 stops accepting, live WebSockets are closed with **1001 "SERVER_SHUTDOWN"** (the portal reconnects), in-flight
 requests, mails and background jobs drain for up to `SHUTDOWN_TIMEOUT_MS` (10 s), then `PRAGMA optimize`, DB close,
@@ -152,7 +154,52 @@ After any rotation: `docker compose up -d`, check `/api/v1/health/ready`, log in
 
 ## 7. Capacity (measured) and when to move on
 
-CAPACITY_PLACEHOLDER
+**Test machine** (measured 2026-12-09, all runs below): `sysctl hw.model` = MacBookPro11,4, Intel Core i7-4770HQ
+@ 2.20 GHz (Haswell, 2013: 4 cores / `hw.ncpu` 8 threads), `hw.memsize` 17179869184 (16 GB), macOS 12, Node 22.23.
+Load generator, TCP proxy and all server processes ran on that one laptop. It was **shared** with other work (Chrome,
+browser E2E suites, other test runs): the 1-min load average was 3.4–4.0 before each run and rose to 6–10 during
+some. Absolute numbers are therefore pessimistic and noisy (±5 percentage points of shed rate between identical runs);
+a dedicated modern vCPU is roughly 1.5–2× faster per core than this 2.2 GHz Haswell.
+
+**Targets** (§34 model: 10 000 users arriving in 60 s, 1 s think time ≈ 930 requests/s at peak): reads p95 < 300 ms,
+writes p95 < 500 ms, no 5xx other than 503 `OVERLOADED`.
+
+| Run | Served | Shed (503 OVERLOADED) | Read p95 / p99 | Write p95 / p99 | Login p95 | Non-503 5xx | Verdict |
+|---|---|---|---|---|---|---|---|
+| 1 instance (before this pass) | 64 804 req, 930 rps offered | **52 %** | 150 / 226 ms | 146 / 199 ms | 314 ms | 0 | fail (shedding) |
+| 1 instance (after: statement cache, doubt query, settings memo) | 65 284 req, 939 rps offered | **28 %** | 74 / 114 ms | 74 / 110 ms | 211 ms | 0 | latency ✔, capacity ✘ |
+| 1 instance, `SHED_DISABLED=1` (raw) | ~620 rps max | – | 9–12 **s** (queueing) | ~9–10 s | – | 0 | shows why shedding exists |
+| 4 instances, exact shared store per request | 63 116 req, 915 rps | 8.9 % | 187 / 317 ms | 191 / 331 ms | 458 ms | 0 | ✔ latency, some shedding |
+| **4 instances, default (batched shared store)** | 65 043 req, 928 rps | **4.2 %** | **46 / 103 ms** | **50 / 110 ms** | 299 ms | **0** | **✔ (closest to target)** |
+| 4 instances, `RATE_LIMIT_STORE=memory` (host load rose to 8.3) | 62 183 req, 899 rps | 10.2 % | 157 / 279 ms | 161 / 297 ms | 447 ms | 0 | noise of the shared host |
+
+Writes (exam answers) are never shed. Admitted requests meet the latency targets in every run; what the laptop cannot
+do is serve 100 % of the 1× model from ONE Node process: the main thread saturates at ≈ 650–700 served requests/s
+(≈ 1.4–1.6 ms CPU per request on this CPU), and the shedder then rejects the excess in < 1 ms instead of letting
+latency grow to 10 s. With 4 instances (≈ 50–85 % CPU each) the model passes with a few % shed, caused by host-wide CPU
+stalls (all 4 instances report event-loop utilisation 1.0 at the same moment while < 3 requests are in flight).
+
+**Capacity statement.**
+- One instance on this class of CPU: ≈ 650–700 req/s ≈ **7 000 active users/min** of this session mix at full
+  service; 10 000 users/min are absorbed with ~30 % fast 503s (clients retry after `Retry-After: 2`).
+- **10 000 users/min: a single VPS with 4 dedicated vCPU / 8 GB RAM / NVMe**, running `docker compose --profile scale`
+  (primary + 3 workers, `RATE_LIMIT_INSTANCES=4`). Prefer **8 vCPU / 16 GB** if live classes (WebSocket signaling,
+  recordings) run at the same time as the peak, or when the CPUs are shared/burstable. Memory per instance stayed
+  < 300 MB RSS; the seeded DB is ≈ 11 MB.
+- Headroom signals (GET `/api/v1/metrics`): `vidyora_load_shed_requests_total` rising at normal traffic,
+  `nodejs_eventloop_utilization` > 0.8 sustained, p95 bucket of `vidyora_http_request_duration_seconds` above
+  0.3 s (reads) / 0.5 s (writes).
+
+**When to move on (Postgres + Redis + SFU).**
+- **PostgreSQL** when one host is no longer enough (more than ~8 vCPU of app work ≈ 25–30k users/min of this mix), when
+  you need a second host for availability, when the write rate passes ~1 000 commits/s sustained (SQLite serialises
+  writers; contention shows as `sqlite busy` warnings and event-loop lag), or the DB grows past ~10–20 GB.
+- **Redis** at the same time: shared rate limits, public cache and job queue across hosts (today: the SQLite
+  `rate_limits` table, per-process caches and a primary-only job runner), and a pub/sub so live-room state is not tied
+  to one instance (today: nginx `hash $class_id consistent`).
+- **SFU** (mediasoup/LiveKit/Jitsi) as soon as live classes regularly exceed ~6–8 video participants or several
+  rooms run at once: VIDYORA Live is peer-to-peer mesh (server only relays signaling), so the limit is each
+  participant's uplink, not the server.
 
 ## 8. Performance, stress and chaos tests
 
@@ -160,7 +207,7 @@ CAPACITY_PLACEHOLDER
 cd backend
 node perf/load.mjs                    # §34 target model: 10 000 VUs over 60 s, temp-seeded DB, prints p50/p95/p99, RPS, CPU
 node perf/load.mjs --compare          # same, without then with the v6 indexes
-node perf/load.mjs --instances 4      # 1 primary + 3 workers behind a round-robin proxy (RATE_LIMIT_INSTANCES=4)
+node perf/load.mjs --instances 4      # 1 primary + 3 workers behind a round-robin proxy (RATE_LIMIT_INSTANCES=4 → shared store)
 node perf/stress.mjs --soak 180       # 1×→10× ramp, recovery, soak, kill -9 chaos; asserts no crash / no non-503 5xx / integrity
 ```
 They seed a throw-away database (`perf/seed.mjs`: 2 000 students, 300 batches, 5 000 classes, 50 000 notifications …),
@@ -168,7 +215,36 @@ start `node src/server.js` in production mode on ports 5161–5169 and never tou
 Signed-in users use pre-signed session cookies (like returning users); 10 % log in with a password. Each virtual user
 gets its own `X-Forwarded-For` address (as behind nginx).
 
-PERF_PLACEHOLDER
+**Results 2026-12-09** (machine and caveats in §7). Seed: 2 073 users, 306 batches, 5 022 classes, 50 014
+notifications, 2 400 doubts, 304 tests / 3 028 questions, 1 200 in-progress attempts.
+
+`node perf/load.mjs` (1 instance) and `--instances 4`: see the table in §7.
+
+`node perf/stress.mjs --soak 180` (1 instance, production mode):
+
+| Phase | Result |
+|---|---|
+| Baseline probe (`GET /student/dashboard`, idle) | p50 5 ms, p95 17 ms |
+| Ramp 1× → 3× → 5× → 10× (167 → 1 667 new sessions/s, 20 s each) | 148 191 requests; 108 475 shed (503 `OVERLOADED`), **0 other 5xx**, process alive, RSS max 301 MB. Served ≈ 450–650 rps at every stage (goodput stays at capacity). Admitted requests queue in TCP/socket buffers at 5–10× (p95 8–11 s), 1 103 generator sockets timed out/aborted — that is the overload behaviour, not errors. Probe during load: p50 148 ms, p95 407 ms. |
+| Recovery after load stops | **3.8 s** to probes back under 100 ms, every probe 200 |
+| Soak 180 s at 1× (167 sessions/s) | 195 272 requests (1 034 rps offered), 0 non-503 5xx, 39 % shed (host load 4–7). Admitted: read p95 125 ms / p99 314 ms, write p95 118 ms / p99 307 ms, login p95 268 ms. RSS first quarter 268 MB → last quarter 292 MB (stable: check passes; no growth trend) |
+| Chaos: `kill -9` under 3× load, restart | ready again in **1.4 s**; interrupted YouTube upload (row `uploading`) resumed by the primary; `PRAGMA integrity_check` = **ok** |
+
+All checks: `stress_process_alive`, `stress_no_5xx_except_overloaded`, `stress_recovered`, `soak_process_alive`,
+`soak_no_5xx_except_overloaded`, `soak_memory_stable`, `chaos_ready_after_restart`, `chaos_jobs_resumed`,
+`integrity_check` → all **true**.
+
+Profiling (`node --cpu-prof`, 10k-VU model, shedding off) — biggest costs after this pass, for the module owners:
+1. Per-request auth reload: `loadAuthUser` (src/modules/auth/auth.service.js:28) + `permissionsForRole` (:16) ≈ 10 %
+   of main-thread CPU — 2 queries + a 30–96-element Set on EVERY authenticated request. A per-role permission cache
+   (invalidated on role edits) would remove most of it.
+2. `classesFor` (src/modules/student/student.service.js:42) ≈ 3.5 % — `datetime(starts_at, '+N minutes')` computed per
+   row; storing `ends_at` (indexed) would make it an index range.
+3. `queryMaterials` (src/modules/materials/materials.service.js:39) ≈ 2.4 %, `studentTest`
+   (src/modules/tests/tests.service.js:305) ≈ 2 %, notifications `list` (src/modules/notifications/notifications.service.js:45) ≈ 2 %.
+Fixed in this pass: prepared-statement cache (all modules; `db.prepare` re-parsed SQL every call), teacher doubt list
+(src/modules/doubts/doubts.service.js:34, full scan → index; 4.1 → 0.23 ms per page), per-request settings memo
+(`meetingProvider()` once per class row), public cache no longer flushed by exam answers, batched API rate-limit store.
 
 ## 9. Tunables (env, all optional)
 
@@ -188,6 +264,10 @@ PERF_PLACEHOLDER
 | `JOBS_MAX_QUEUE` | 1000 | background job queue bound |
 | `SMTP_CIRCUIT_FAILURES` / `AI_CIRCUIT_FAILURES` / `GOOGLE_CIRCUIT_FAILURES` | 5 | circuit breakers |
 | `INSTANCE_ROLE` / `INSTANCE_ID` | `primary` / – | multi-instance (only one primary) |
-| `RATE_LIMIT_INSTANCES` | 1 | N instances → each enforces 1/N of every rate-limit budget |
-| `RATE_LIMIT_STORE` | memory | `sqlite` = one exact shared budget across instances (slower) |
+| `RATE_LIMIT_INSTANCES` | 1 | number of instances sharing the DB; > 1 switches the default store to `sqlite` |
+| `RATE_LIMIT_STORE` | `sqlite` if instances > 1, else `memory` | `sqlite` = one exact shared budget (one UPSERT per limited request); `memory` with N instances = each enforces 1/N |
+| `METRICS_TOKEN` | – | Bearer token (≥ 16 chars) for `GET /api/v1/metrics` from non-loopback scrapers (Docker host, Prometheus container) |
+| `YOUTUBE_PICKUP_MS` | 15000 | primary polls for uploads queued through a worker |
+| `RATE_LIMIT_FLUSH_MS` | 1000 | shared store of the global API limiter: deltas merged into the DB once per interval per instance |
+| `STMT_CACHE_SIZE` | 500 | prepared-statement LRU (0 disables) |
 | `DOCS_PUBLIC` | 0 | serve `/api/v1/openapi.yaml` in production |

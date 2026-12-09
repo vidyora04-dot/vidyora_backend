@@ -56,7 +56,7 @@ let request = makeClient(h.base, { sockets });
 const probeRequest = makeClient(h.base, { sockets: 4 });
 const { default: jwt } = await import('jsonwebtoken');
 const probeStudent = h.fixtures.students[0];
-const probeCookie = `vid_token=${jwt.sign({ sub: probeStudent.id, role: 'student', tv: 0 }, h.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '8h' })}`;
+const probeCookie = `vid_token=${jwt.sign({ sub: probeStudent.id, role: 'student', tv: 0, ...(probeStudent.sid ? { sid: probeStudent.sid } : {}) }, h.env.JWT_SECRET, { algorithm: 'HS256', expiresIn: '8h' })}`;
 
 try {
   // ---------- baseline probe ----------

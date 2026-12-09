@@ -80,12 +80,14 @@ export class Client {
     this.base = base;
     this.origin = new URL(base).origin;
     this.cookie = null;
+    this.challenge = null; // §35 vid_2fa login challenge cookie
   }
 
   async req(method, url, body, { raw = false, headers = {} } = {}) {
     // Browsers send Origin on state-changing requests; the CSRF check (§25) requires it to be same-origin.
     const h = method === 'GET' || method === 'HEAD' ? { ...headers } : { origin: this.origin, ...headers };
-    if (this.cookie) h.cookie = this.cookie;
+    const jar = [this.cookie, this.challenge].filter(Boolean).join('; ');
+    if (jar && !('cookie' in h)) h.cookie = jar;
     let payload;
     if (body instanceof FormData) payload = body;
     else if (body !== undefined) {
@@ -97,6 +99,9 @@ export class Client {
       if (c.startsWith('vid_token=')) {
         const v = c.split(';')[0];
         this.cookie = v === 'vid_token=' ? null : v;
+      } else if (c.startsWith('vid_2fa=')) {
+        const v = c.split(';')[0];
+        this.challenge = v === 'vid_2fa=' ? null : v;
       }
     }
     if (raw) return res;

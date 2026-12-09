@@ -271,6 +271,7 @@ test('public GETs: short-TTL cache with Cache-Control + ETag; a successful write
   assert.equal((await admin.get('/settings')).headers.get('cache-control'), 'no-store', 'private API stays no-store');
 
   const sa = await s.as('superadmin@vidyora.local');
+  assert.equal((await c.get('/public/settings')).headers.get('x-cache'), 'HIT', 'login/logout and other hot non-public writes keep the cache');
   const put = await sa.put('/settings', { tagline: 'Cached? Never stale.' });
   assert.equal(put.status, 200, put.text);
   const after = await c.get('/public/settings');

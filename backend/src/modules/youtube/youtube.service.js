@@ -6,6 +6,7 @@ import { db, transaction } from '../../db/connection.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { encrypt, decrypt, sha256, randomToken } from '../../utils/crypto.js';
 import { enqueue } from '../../utils/jobs.js';
+import { isPrimary } from '../../utils/instance.js';
 import { nowIso } from '../../utils/sql.js';
 import { notify } from '../notifications/notifications.service.js';
 import { findRaw, shape as shapeRecording, staffCanSee } from '../recordings/recordings.service.js';
@@ -163,7 +164,10 @@ export function requestPublish(user, id, d) {
   db.prepare(`UPDATE recordings SET youtube_status = 'queued', youtube_privacy = ?, youtube_title = ?, youtube_description = ?,
               youtube_requested_by = ?, youtube_error = NULL, updated_at = ? WHERE id = ?`)
     .run(d.privacy, d.title, d.description ?? '', user.id, nowIso(), r.id);
-  queueUpload(r.id);
+  // §34 multi-instance: only the primary runs upload jobs. A worker just leaves the row 'queued'; the primary picks it
+  // up (queueWaitingUploads, every YOUTUBE_PICKUP_MS). Running it here too would let a primary restart resume the same
+  // upload a second time (duplicate video on the channel).
+  if (isPrimary()) queueUpload(r.id);
   return shapeRecording(findRaw(r.id));
 }
 
@@ -227,6 +231,14 @@ export async function runUpload(recordingId) {
     }
     return undefined;
   }
+}
+
+/** Primary, periodically: queue 'queued' uploads not yet in this process's job queue (enqueue de-duplicates by key). */
+export function queueWaitingUploads() {
+  const rows = db.prepare("SELECT id FROM recordings WHERE youtube_status = 'queued' AND deleted_at IS NULL").all();
+  let n = 0;
+  for (const r of rows) if (queueUpload(r.id)) n += 1;
+  return n;
 }
 
 /** At boot: uploads that were queued/uploading when the server stopped start again (from the beginning). */

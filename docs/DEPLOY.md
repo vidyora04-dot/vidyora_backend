@@ -322,9 +322,12 @@ restore drills, secret rotation and capacity limits is **docs/OPERATIONS.md**.
 One instance is enough for most schools (see the measured numbers in docs/OPERATIONS.md). If CPU is the limit on a
 bigger VPS, run a primary and up to three workers that share the same database and uploads volume:
 
-1. In `backend/.env` add `RATE_LIMIT_INSTANCES=4` (each instance enforces ¼ of every rate-limit budget, so the total stays
-   the same). For an exact shared budget use `RATE_LIMIT_STORE=sqlite` instead (one DB write per limited request; slower
-   under heavy load). Account lockouts and other throttles are stored in the database and are always shared.
+1. In `backend/.env` add `RATE_LIMIT_INSTANCES=4`. With more than one instance every rate limit (login, register,
+   password reset, uploads, AI, the global API budget …) is kept in ONE shared budget in the database
+   (`rate_limits` table, one small write per limited request), so a client gets exactly the configured budget no matter
+   which instance answers. `RATE_LIMIT_STORE=memory` opts out: each instance then enforces ¼ of every budget in memory
+   (no DB write, but only approximate). Account lockouts and other throttles are stored in the database and are always
+   shared.
 2. `docker compose --profile scale up -d` → `app` (primary, 127.0.0.1:5000) + `app-w1..w3` (workers, 5001–5003).
    Only the primary runs the scheduler (reminders, test auto-close, purges), recording maintenance and resumes
    YouTube uploads (`INSTANCE_ROLE=primary|worker`).
@@ -335,6 +338,10 @@ bigger VPS, run a primary and up to three workers that share the same database a
      instance, so its WebSocket and `GET /api/v1/live/classes/:id` must always reach that instance.
 4. Rolling update: `docker compose up -d --no-deps app-w1` (then w2, w3, then app). On SIGTERM an instance reports
    `not_ready`, closes live sockets with code 1001 (clients reconnect), drains requests and exits within ~10 s.
+
+5. Every instance needs its own `INSTANCE_ID` (log field `instance`, metrics label) — compose sets `app`, `w1`–`w3`.
+   Background jobs (YouTube uploads) run on the primary only: a publish requested through a worker is picked up by the
+   primary within `YOUTUBE_PICKUP_MS` (15 s).
 
 Rules: all instances must run on the **same host** (SQLite WAL needs a local filesystem — never NFS/SMB). For several
 hosts, move to PostgreSQL + Redis first (docs/OPERATIONS.md "Capacity and when to move on").
@@ -367,6 +374,36 @@ ReadWritePaths=/opt/vidyora/backend/data /opt/vidyora/backend/uploads /opt/vidyo
 [Install]
 WantedBy=multi-user.target
 ```
+
+## 14c. Metrics (Prometheus, §34.6)
+
+`GET /api/v1/metrics` returns Prometheus text for ONE instance: request counts and latency histograms by route template
+and status, event-loop lag/utilisation, heap/RSS, live WebSocket sockets/rooms, job queue depth, load-shed counts,
+circuit-breaker states and the database size. Labels never contain personal data (route templates such as
+`/api/v1/batches/:id`, never real URLs, ids or emails).
+
+Who may read it:
+- a **direct loopback** connection that did not come through a proxy (`curl http://127.0.0.1:5000/api/v1/metrics` on a
+  host without Docker; inside a container: `docker compose exec app node -e "fetch('http://127.0.0.1:5000/api/v1/metrics').then(r=>r.text()).then(console.log)"`);
+- or anyone sending `Authorization: Bearer <METRICS_TOKEN>` — set `METRICS_TOKEN` (≥ 16 characters,
+  `openssl rand -hex 24`) in `backend/.env`. **With Docker you need the token** to scrape from the host, because
+  published ports make host connections arrive from the Docker bridge address, not loopback.
+- everybody else gets `404`. `deploy/nginx.conf` also denies `/api/v1/metrics` for the public site — keep that block.
+
+Prometheus on the same host (one job per instance):
+
+```yaml
+scrape_configs:
+  - job_name: vidyora
+    scrape_interval: 15s
+    authorization: { type: Bearer, credentials: "<METRICS_TOKEN>" }
+    static_configs:
+      - targets: ["127.0.0.1:5000"]          # add 127.0.0.1:5001-5003 with --profile scale
+```
+
+Useful alerts: `vidyora_load_shed_requests_total` rising, `vidyora_circuit_breaker_state == 2`, p95 of
+`vidyora_http_request_duration_seconds` above 0.3 s (reads) / 0.5 s (writes), `rate(vidyora_http_requests_total{status=~"5..",status!="503"}[5m]) > 0`,
+`nodejs_eventloop_lag_seconds{quantile="0.99"} > 0.2`, `vidyora_db_size_bytes{file="wal"}` > 64 MB for long.
 
 ## 15. Privacy and security checklist
 

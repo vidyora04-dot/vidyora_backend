@@ -12,6 +12,7 @@ import { csrfGuard, requestId, requestLogger, securityHeaders } from './middlewa
 import { attachServerHooks } from './realtime.js';
 import { loadShedder, startOverloadMonitor } from './middleware/overload.js';
 import { publicCache } from './middleware/publicCache.js';
+import { metricsMiddleware } from './metrics.js';
 
 export function createApp() {
   ensureUploadDirs(); // uploads live outside every static root and are only served through the API
@@ -20,6 +21,7 @@ export function createApp() {
   app.set('trust proxy', config.trustProxy); // env TRUST_PROXY (default 'loopback')
 
   app.use(requestId);
+  app.use(metricsMiddleware); // §34.6 request counts/latency by route template (GET /api/v1/metrics); counts shed requests too
   // §34: load shedding + heavy-work caps + per-request deadline run before everything else on /api (helmet headers,
   // access log, body parsing), so a shed request costs almost nothing. Shed requests are counted, not logged one by one.
   startOverloadMonitor();

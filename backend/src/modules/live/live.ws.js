@@ -32,6 +32,17 @@ export const CLOSE = {
 
 /** roomId (class id) → Room */
 const rooms = new Map();
+/** Every signaling server of this process (normally one) — for liveStats(). */
+const servers = new Set();
+
+/** §34 metrics: open signaling sockets, rooms and joined peers in THIS process (counts only, no ids). */
+export function liveStats() {
+  let sockets = 0;
+  for (const w of servers) sockets += w.clients.size;
+  let peers = 0;
+  for (const r of rooms.values()) peers += r.peers.size;
+  return { sockets, rooms: rooms.size, peers };
+}
 
 class Bucket {
   constructor(capacity, perSec) { this.capacity = capacity; this.tokens = capacity; this.perSec = perSec; this.at = Date.now(); }
@@ -319,6 +330,7 @@ function join(ws, user, classId) {
   const peer = {
     ws, user: { id: user.id, name: user.name, role: user.role, permissions: user.permissions, isSuperAdmin: user.isSuperAdmin },
     tokenVersion: user.tokenVersion ?? 0,
+    sessionId: user.sessionId ?? null, // §35.4: revoked sessions are dropped by revalidatePeers
     role: adm.role, hand: false, media: { audio: false, video: false, screen: false },
     bucket: new Bucket(200, 60), chatBucket: new Bucket(5, 0.5), strikes: 0, leaveReason: 'left',
   };
@@ -416,7 +428,9 @@ export function attachLiveSignaling(server) {
   }, Number(process.env.LIVE_SWEEP_MS) || 30_000);
   timer.unref();
 
+  servers.add(wss);
   server.on('close', () => {
+    servers.delete(wss);
     clearInterval(timer);
     for (const ws of wss.clients) ws.terminate();
     wss.close();
@@ -455,11 +469,15 @@ export function revalidatePeers(classId) {
            EXISTS (SELECT 1 FROM enrollments e JOIN live_classes lc ON lc.batch_id = e.batch_id
                    WHERE lc.id = ? AND e.student_id = u.id AND e.status = 'active') AS enrolled
     FROM users u WHERE u.id IN (${ids.map(() => '?').join(', ')})`).all(room.classId, ...ids).map((r) => [r.id, r]));
+  // §35.4: the peer's own session must still be live (revoked from Profile → Security or by an admin, or expired).
+  const sids = [...room.peers.values()].map((p) => p.sessionId).filter(Number.isInteger);
+  const liveSids = new Set(sids.length ? db.prepare(`SELECT id FROM sessions WHERE id IN (${sids.map(() => '?').join(', ')})
+    AND revoked_at IS NULL AND expires_at > ?`).all(...sids, new Date().toISOString()).map((r) => r.id) : []);
   let dropped = 0;
   for (const p of [...room.peers.values()]) {
     const u = rows.get(p.user.id);
     let why = null;
-    if (!u || u.status !== 'active' || (u.token_version ?? 0) !== p.tokenVersion) why = ['SESSION_ENDED', 4001, 'Your session has ended. Please log in again.'];
+    if (!u || u.status !== 'active' || (u.token_version ?? 0) !== p.tokenVersion || !liveSids.has(p.sessionId)) why = ['SESSION_ENDED', 4001, 'Your session has ended. Please log in again.'];
     else if (p.role === 'student' && !u.enrolled) why = ['FORBIDDEN', CLOSE.FORBIDDEN, 'You are no longer enrolled in this batch'];
     if (!why) continue;
     p.leaveReason = 'left';

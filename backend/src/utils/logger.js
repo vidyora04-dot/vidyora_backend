@@ -29,11 +29,12 @@ export function scrub(text) {
     .replace(SECRET_QS, '$1=[redacted]')
     .replace(/(authorization|cookie|set-cookie|vid_token|password|passwd|secret|api[_-]?key)(["':=\s]+)(bearer\s+)?[^\s"',;]+/gi, '$1$2[redacted]')
     .replace(/\/reset-password[^\s"']*/gi, '/reset-password[redacted]')
+    .replace(/\bbearer\s+[\w.~+/-]+=*/gi, 'Bearer [redacted]')
     .replace(/sk-ant-[\w-]+/g, '[redacted-key]')
     .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+/g, '[redacted-jwt]');
 }
 
-const SECRET_FIELD = /pass(word)?|token|secret|cookie|authorization|api_?key|hash|smtp_pass/i;
+const SECRET_FIELD = /pass(word)?|token|secret|cookie|authorization|api_?key|hash|smtp_pass|otp|mfa|recovery_?code|private_?key|signature/i;
 
 /** Deep-ish copy of log fields with secret-named keys dropped and every string scrubbed. */
 function clean(value, depth = 0) {
@@ -63,7 +64,9 @@ let sink = null;
 
 function write(level, msg, fields) {
   if (LEVELS[level] < threshold) return;
-  const rec = { time: new Date().toISOString(), level, msg: scrub(msg), ...clean(fields || {}) };
+  // Fields can never overwrite the record's own time/level/msg (no forged levels or messages via user-influenced fields).
+  const rec = { time: new Date().toISOString(), level, msg: scrub(msg) };
+  for (const [k, v] of Object.entries(clean(fields || {}))) if (!(k in rec)) rec[k] = v;
   if (!rec.request_id) { const ctx = requestContext.getStore(); if (ctx?.id) rec.request_id = ctx.id; }
   if (process.env.INSTANCE_ID) rec.instance = process.env.INSTANCE_ID;
   if (sink) return sink(rec);

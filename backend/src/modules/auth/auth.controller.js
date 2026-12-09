@@ -1,4 +1,3 @@
-import jwt from 'jsonwebtoken';
 import { config } from '../../config/env.js';
 import * as service from './auth.service.js';
 import { ok, created } from '../../utils/response.js';
@@ -6,24 +5,15 @@ import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
 import { clearAuthCookie } from '../../middleware/authenticate.js';
 import { sendWelcomeMail, sendPasswordResetMail, sendPasswordChangedMail } from '../email/email.service.js';
+import { issueSession, reissueCurrent, revokeAll, purgeOld } from '../security/sessions.service.js';
+import { isEnabled as twoFactorEnabled, startChallenge, setupRequired, roleRequires2fa, clearChallenge } from '../security/security.service.js';
 
 const isLoopback = (ip) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 
-function setAuthCookie(res, user) {
-  const token = service.signToken(user);
-  const { exp } = jwt.decode(token);
-  res.cookie(config.cookieName, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: config.isProd,
-    path: '/',
-    expires: new Date(exp * 1000),
-  });
-}
 
 export function register(req, res) {
   const user = service.register(req.body);
-  setAuthCookie(res, user);
+  issueSession(req, res, user, 'register');
   audit(req, 'register', 'user', user.id, { email: user.email }, user.id);
   sendWelcomeMail(req, user, { selfRegistered: true }); // v5 §28.1 (async, never blocks/fails the request)
   // data is the user itself; `user` is also included so clients can read data.user like /auth/login.
@@ -32,21 +22,30 @@ export function register(req, res) {
 
 export async function login(req, res) {
   const user = await service.login(req.body, (action, userId, meta) => audit(req, action, 'user', userId, meta, userId));
-  setAuthCookie(res, user);
-  audit(req, 'login', 'user', user.id, null, user.id);
-  return ok(res, { user });
+  purgeOld(user.id);
+  // §35: with 2FA on, a right password only opens a 5-minute challenge (vid_2fa); the session starts at /auth/2fa/verify.
+  if (twoFactorEnabled(user.id)) return ok(res, startChallenge(req, res, user.id));
+  if (req.cookies?.vid_2fa) clearChallenge(res); // a stale challenge from an earlier attempt
+  issueSession(req, res, user, 'password');
+  audit(req, 'login', 'user', user.id, { mfa: 'none' }, user.id);
+  return ok(res, { user, two_factor_setup_required: setupRequired({ id: user.id, role: user.role }) });
 }
 
 export function logout(req, res) {
   if (req.user) {
     audit(req, 'logout', 'user', req.user.id);
+    revokeAll(req.user.id, 'logout'); // §35.4: every session row of the user ends too
     service.bumpTokenVersion(req.user.id); // a copied cookie stops working after logout
   }
   clearAuthCookie(res);
   return ok(res, { message: 'Logged out' });
 }
 
-export const me = (req, res) => ok(res, service.getUserView(req.user.id));
+export function me(req, res) {
+  const u = service.getUserView(req.user.id);
+  const required = roleRequires2fa(u.role);
+  return ok(res, { ...u, two_factor_required: required, two_factor_setup_required: required && !u.two_factor_enabled });
+}
 
 export const updateMe = (req, res) => ok(res, service.updateMe(req.user.id, req.body));
 
@@ -62,7 +61,7 @@ export function changePassword(req, res) {
     if (err instanceof ApiError && err.details?.[0]?.field === 'current_password') audit(req, 'password.change.failed', 'user', req.user.id);
     throw err;
   }
-  setAuthCookie(res, req.user); // …but keeps this one signed in
+  reissueCurrent(res, req.user, req.user.sessionId); // …but keeps this one signed in (§35.4: same session row)
   audit(req, 'password.change', 'user', req.user.id);
   sendPasswordChangedMail(req, req.user.id);
   return ok(res, { message: 'Password updated' });

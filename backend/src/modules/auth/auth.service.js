@@ -1,9 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { verifyPassword } from '../../utils/passwordHasher.js';
-import jwt from 'jsonwebtoken';
 import { db, transaction } from '../../db/connection.js';
-import { config } from '../../config/env.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { nowIso } from '../../utils/sql.js';
 
@@ -13,15 +11,40 @@ const DUMMY_HASH = bcrypt.hashSync('timing-safe-dummy-password', BCRYPT_COST);
 
 export const hashPassword = (plain) => bcrypt.hashSync(plain, BCRYPT_COST);
 
-export function permissionsForRole(roleId, roleKey) {
+function loadRolePermissions(roleId, roleKey) {
   if (roleKey === 'super_admin') return db.prepare('SELECT key FROM permissions ORDER BY key').all().map((r) => r.key);
   return db.prepare(`SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
                      WHERE rp.role_id = ? ORDER BY p.key`).all(roleId).map((r) => r.key);
 }
 
+// §35 perf: per-role permission cache for authenticate(). Edits through the roles module invalidate it at once in this
+// instance; other instances converge within PERMISSION_CACHE_TTL_MS (default 30 s; 0 disables the cache).
+const permCache = new Map(); // `${roleId}:${roleKey}` → { at, keys:string[], set:Set }
+const permTtl = () => { const v = Number(process.env.PERMISSION_CACHE_TTL_MS); return Number.isFinite(v) && v >= 0 ? v : 30_000; };
+
+function cachedRolePermissions(roleId, roleKey) {
+  const ttl = permTtl();
+  const k = `${roleId}:${roleKey}`;
+  const hit = permCache.get(k);
+  if (hit && Date.now() - hit.at < ttl) return hit;
+  const keys = loadRolePermissions(roleId, roleKey);
+  const entry = { at: Date.now(), keys, set: new Set(keys) };
+  if (ttl > 0) permCache.set(k, entry);
+  return entry;
+}
+
+/** Drop cached role permissions (roles.setPermissions, migrations). */
+export function invalidatePermissionCache() { permCache.clear(); }
+
+/** Sorted permission keys of a role (cached; returns a copy). */
+export function permissionsForRole(roleId, roleKey) {
+  return [...cachedRolePermissions(roleId, roleKey).keys];
+}
+
 const USER_SELECT = `SELECT u.id, u.name, u.email, u.phone, u.status, u.role_id, u.last_login_at, u.created_at, u.updated_at,
                             u.token_version, u.avatar_path,
-                            r.key AS role, r.name AS role_name
+                            r.key AS role, r.name AS role_name,
+                            EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL) AS two_factor_enabled
                      FROM users u JOIN roles r ON r.id = u.role_id`;
 
 /** Minimal user used by the authenticate middleware (permissions as a Set). */
@@ -32,8 +55,9 @@ export function loadAuthUser(id) {
   return {
     id: u.id, name: u.name, email: u.email, role: u.role, role_name: u.role_name, status: u.status,
     tokenVersion: u.token_version ?? 0,
-    permissions: new Set(permissionsForRole(u.role_id, u.role)),
+    permissions: cachedRolePermissions(u.role_id, u.role).set, // shared, read-only
     isSuperAdmin: u.role === 'super_admin',
+    twoFactorEnabled: !!u.two_factor_enabled,
   };
 }
 
@@ -43,16 +67,12 @@ export function getUserView(id) {
   if (!u) return null;
   const profile = db.prepare('SELECT class_level, city, guardian_name, guardian_phone FROM student_profiles WHERE user_id = ?').get(id);
   const { role_id, token_version, avatar_path, ...rest } = u;
-  return { ...rest, avatar_url: avatarUrl(u.id, avatar_path), permissions: permissionsForRole(role_id, u.role), profile: profile ? { ...profile } : null };
+  return { ...rest, two_factor_enabled: !!u.two_factor_enabled, avatar_url: avatarUrl(u.id, avatar_path), permissions: permissionsForRole(role_id, u.role), profile: profile ? { ...profile } : null };
 }
 
 export const avatarUrl = (userId, avatarPath) => (avatarPath ? `/api/v1/avatars/${userId}` : null);
 
-/** JWT carries the user's token_version (tv); bumping it ends every existing session of that user (§25). */
-export function signToken(user) {
-  const tv = db.prepare('SELECT token_version FROM users WHERE id = ?').get(user.id)?.token_version ?? 0;
-  return jwt.sign({ sub: user.id, role: user.role, tv }, config.jwt.secret, { algorithm: 'HS256', expiresIn: config.jwt.expiresIn });
-}
+// JWTs (tv = token_version, sid = session id) are issued by modules/security/sessions.service.js (§35.4).
 
 /** Invalidate all sessions of a user (password change/reset, logout, suspension, role change, anonymize). */
 export function bumpTokenVersion(userId) {

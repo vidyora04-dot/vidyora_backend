@@ -31,8 +31,11 @@ export const shapeDoubt = (r) => ({
  * Teachers see doubts only from students in their own batches of that course (§25: teachers see students of
  * their own batches only). SQL fragment with one "?" (teacher id).
  */
-const TEACHER_DOUBT_SCOPE = `EXISTS (SELECT 1 FROM enrollments e JOIN batches b ON b.id = e.batch_id
-  WHERE e.student_id = d.student_id AND b.course_id = d.course_id AND b.teacher_id = ?)`;
+// §34.x perf: row-value IN (same set semantics as the former correlated EXISTS) lets SQLite start from the teacher's
+// batches (idx_batches_teacher → enrollments → idx_doubts_student) instead of scanning every doubt: 2.2 → 0.14 ms
+// (count) and 4.1 → 0.23 ms (page) on the perf seed (2 400 doubts; grows with the table).
+const TEACHER_DOUBT_SCOPE = `(d.student_id, d.course_id) IN (SELECT e.student_id, b.course_id FROM batches b
+  JOIN enrollments e ON e.batch_id = b.id WHERE b.teacher_id = ?)`;
 
 function assertDoubtStaffAccess(user, doubtId) {
   if (!isTeacherScoped(user)) return;

@@ -98,3 +98,10 @@ export async function closePasswordPool() {
   const all = workers.splice(0); // removed first: their 'exit' events must not respawn or re-run jobs
   await Promise.allSettled(all.map((s) => s.w.terminate()));
 }
+
+/** Tests: simulate a worker dying (OOM/crash) — terminates a busy worker without removing it from the pool. */
+export function _terminateBusyWorkerForTest() {
+  const slot = workers.find((s) => s.busy);
+  if (slot) slot.w.terminate();
+  return !!slot;
+}

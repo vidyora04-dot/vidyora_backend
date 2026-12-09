@@ -15,6 +15,10 @@ export const V6_INDEXES = [
   // audit.service.js / profiles export / users anonymize: user_id = ?, entity = ? (AND entity_id = ?)
   ['idx_audit_logs_user', 'audit_logs(user_id)'],
   ['idx_audit_logs_entity', 'audit_logs(entity, entity_id)'],
+  // §36 audit.service.js facets(): created_at >= ? GROUP BY action / entity (365 days) and the audit list filters
+  // (action prefix + date range): covering indexes → index-only scans in group order, no table reads, no temp B-tree
+  ['idx_audit_logs_action_created', 'audit_logs(action, created_at)'],
+  ['idx_audit_logs_entity_created', 'audit_logs(entity, created_at)'],
   // classes/student/calendar: batch_id = ? / IN (…) ORDER BY starts_at; scheduler + dashboards: status, starts_at
   ['idx_live_classes_batch_starts', 'live_classes(batch_id, starts_at)'],
   ['idx_live_classes_status_starts', 'live_classes(status, starts_at)'],

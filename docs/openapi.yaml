@@ -57,6 +57,8 @@ tags:
   - name: recordings
   - name: youtube
   - name: email
+  - name: security
+    description: "§35 two-step verification (TOTP), sessions, 2FA policy"
 paths:
   /health:
     get:
@@ -112,6 +114,30 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Readiness"
+  /metrics:
+    get:
+      tags:
+        - health
+      summary: "Prometheus metrics of this instance (§34.6)"
+      operationId: getMetrics
+      description: "Prometheus text exposition format 0.0.4: request counts and latency histograms by method + route
+        template + status, event-loop lag/utilisation, heap, live WebSocket sockets/rooms, job queue depth, load-shed
+        counts, circuit-breaker states, DB size. Labels never contain PII (route templates, not URLs). Allowed only for a
+        direct (un-proxied) loopback connection or with `Authorization: Bearer <METRICS_TOKEN>`; everything else gets
+        404 like an unknown route. nginx denies the path from outside. Never shed under overload."
+      security:
+        - {}
+        - metricsToken: []
+      responses:
+        "200":
+          description: Metrics text.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "vidyora_http_requests_total{method=\"GET\",route=\"/api/v1/batches/:id\",status=\"200\"} 42"
+        "404":
+          "$ref": "#/components/responses/NotFound"
   /openapi.yaml:
     get:
       tags:
@@ -952,6 +978,101 @@ paths:
           "$ref": "#/components/responses/RateLimited"
         "503":
           "$ref": "#/components/responses/Overloaded"
+  /exports/participation.csv:
+    get:
+      tags:
+        - exports
+      summary: "Live participation of one class as CSV (§36)"
+      description: "Every active student of the class batch plus anyone who joined the live room: attendance mark, first join / last leave (IST + UTC), minutes, sessions. Teachers: own batches only. Audited as export.participation."
+      operationId: exportParticipationCsv
+      x-permission:
+        - reports.export
+        - attendance.manage
+      x-permission-mode: any
+      parameters:
+        - name: class_id
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "CSV file (attachment): UTF-8 BOM, CRLF, formula-injection safe."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/audit-logs.csv:
+    get:
+      tags:
+        - exports
+      summary: "Audit log as CSV — super admin only (§36)"
+      description: "Same filters as GET /audit-logs (action prefix, entity, user_id, from/to, search); newest first, at most 50 000 rows (header `X-Export-Truncated: 1` when cut). Audited as export.audit-logs."
+      operationId: exportAuditLogsCsv
+      x-permission: audit.read
+      x-role: super_admin
+      parameters:
+        - "$ref": "#/components/parameters/Search"
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 60
+        - name: entity
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 40
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: from
+          in: query
+          required: false
+          description: "Inclusive lower bound, ISO 8601 date or date-time (no offset = UTC; the portal sends +05:30)."
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: false
+          description: "Inclusive upper bound; a date-only value means the end of that UTC day. Must not be before `from`."
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "CSV file (attachment): UTF-8 BOM, CRLF, formula-injection safe."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
   /ai/status:
     get:
       tags:
@@ -1259,7 +1380,7 @@ paths:
         - auth
       summary: "Log in (sets vid_token cookie)"
       operationId: login
-      description: "Rate-limited: 10 attempts / 15 min per IP. Returns the user with role and permissions."
+      description: "Rate-limited: 10 attempts / 15 min per IP. Returns {user, two_factor_setup_required}. §35: when the account has 2FA on, a right password returns {two_factor_required:true, methods, expires_at} instead, sets the vid_2fa challenge cookie (HttpOnly, SameSite=Strict, Path=/api/v1/auth/2fa, 5 min) and no vid_token; finish with POST /auth/2fa/verify."
       security: []
       requestBody:
         required: true
@@ -3215,6 +3336,18 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: from
+          in: query
+          required: false
+          description: "Inclusive lower bound, ISO 8601 date or date-time (no offset = UTC; the portal sends +05:30)."
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: false
+          description: "Inclusive upper bound; a date-only value means the end of that UTC day. Must not be before `from`."
+          schema:
+            type: string
       responses:
         "200":
           description: Paginated list.
@@ -3222,6 +3355,28 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /audit-logs/facets:
+    get:
+      tags:
+        - audit
+      summary: "Filter suggestions: distinct actions and entities of the last 365 days (§36)"
+      operationId: getAuditLogFacets
+      x-permission: audit.read
+      responses:
+        "200":
+          description: "`{actions:[{value,count}], entities:[{value,count}]}`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
         "400":
           "$ref": "#/components/responses/ValidationError"
         "401":
@@ -3948,6 +4103,56 @@ paths:
           "$ref": "#/components/responses/Unauthenticated"
         "403":
           "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /reports/insights:
+    get:
+      tags:
+        - reports
+      summary: "Learning insights: attendance trend, test score distribution, assignment submission, active students, doubt response time (§36)"
+      description: "Aggregates only (no PII). Default range: last 30 days; at most 366 days. Attendance is bucketed by IST day (range <= 62 days) or IST week (Monday). Teachers holding reports.read only see their own batches (403 for another teacher's batch_id)."
+      operationId: getReportsInsights
+      x-permission: reports.read
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: "Inclusive lower bound, ISO 8601 date or date-time (no offset = UTC; the portal sends +05:30)."
+          schema:
+            type: string
+        - name: to
+          in: query
+          required: false
+          description: "Inclusive upper bound; a date-only value means the end of that UTC day. Must not be before `from`."
+          schema:
+            type: string
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "`{from, to, course_id, batch_id, scope, batch_count, attendance:{bucket, rate, classes, expected, attended, series:[{period_start, classes, expected, attended, rate}]}, test_scores:{attempts, average_percentage, pass_rate, pass_mark, buckets:[{min, max, label, count}]}, assignments:{assignments, expected, submitted, late, on_time, rate, items:[{id, title, due_at, expected, submitted, late, rate}]}, active_students:{enrolled, active_7d, active_30d, rate_7d, rate_30d, as_of}, doubts:{answered, average_hours, median_hours, p90_hours, within_24h_rate, open, oldest_open_hours}}`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
         "503":
           "$ref": "#/components/responses/Overloaded"
   /student/progress:
@@ -5026,8 +5231,474 @@ paths:
           "$ref": "#/components/responses/RateLimited"
         "503":
           "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/verify:
+    post:
+      tags:
+        - security
+      summary: "Second login step (TOTP or recovery code)"
+      operationId: twoFactorVerify
+      description: "§35. Needs the vid_2fa challenge cookie from POST /auth/login (5 min, single use, max 5 attempts). Send exactly one of code / recovery_code. Success sets vid_token and returns {user, used_recovery_code, recovery_codes_remaining}. Wrong code 400; missing/expired challenge 401; locked (5 wrong codes / 15 min) 429."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                  description: 6-digit TOTP code
+                recovery_code:
+                  type: string
+                  minLength: 10
+                  maxLength: 32
+                  description: "Recovery code (xxxxx-xxxxx; case, spaces and dashes ignored)"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/status:
+    get:
+      tags:
+        - security
+      summary: "My 2FA status"
+      operationId: twoFactorStatus
+      description: "{enabled, enabled_at, pending_setup, required, recovery_codes_remaining}. Allowed while 2FA enrollment is forced."
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/setup:
+    post:
+      tags:
+        - security
+      summary: "Start 2FA enrollment"
+      operationId: twoFactorSetup
+      description: "Re-authenticates with the password and returns a new TOTP secret ONCE: {secret, otpauth_uri, issuer, account, algorithm, digits, period}. 409 when already enabled. Allowed while enrollment is forced."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - password
+              properties:
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/enable:
+    post:
+      tags:
+        - security
+      summary: "Confirm the first code and turn 2FA on"
+      operationId: twoFactorEnable
+      description: "Returns {enabled:true, recovery_codes:[10 codes, shown once]}; other sessions of the user are signed out. 409 without a pending setup."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - code
+              properties:
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                  description: 6-digit TOTP code
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/disable:
+    post:
+      tags:
+        - security
+      summary: "Turn 2FA off"
+      operationId: twoFactorDisable
+      description: "Needs password and a TOTP code or a recovery code. 409 when not enabled."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - password
+              properties:
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                  description: 6-digit TOTP code
+                recovery_code:
+                  type: string
+                  minLength: 10
+                  maxLength: 32
+                  description: "Recovery code (xxxxx-xxxxx; case, spaces and dashes ignored)"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/2fa/recovery-codes:
+    post:
+      tags:
+        - security
+      summary: "Regenerate recovery codes"
+      operationId: twoFactorRecoveryCodes
+      description: "Needs password + TOTP code; returns {recovery_codes:[10]}; previous codes stop working."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - password
+                - code
+              properties:
+                password:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                code:
+                  type: string
+                  pattern: "^[0-9]{6}$"
+                  description: 6-digit TOTP code
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/sessions:
+    get:
+      tags:
+        - security
+      summary: "My active sessions"
+      operationId: listMySessions
+      description: "[{id, created_at, last_seen_at, expires_at, ip (truncated /24 or /48), user_agent (summary), auth_method, current}]."
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/sessions/revoke-others:
+    post:
+      tags:
+        - security
+      summary: "Sign out all my other sessions"
+      operationId: revokeOtherSessions
+      description: "{revoked: n}."
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/sessions/{id}:
+    delete:
+      tags:
+        - security
+      summary: "Revoke one of my sessions"
+      operationId: revokeMySession
+      description: "{id, revoked:true, current}. Revoking the current session clears the cookie. Unknown/foreign/inactive id 404."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /users/{id}/sessions:
+    get:
+      tags:
+        - security
+      summary: "List a user's active sessions (users.update)"
+      operationId: listUserSessions
+      description: "Admin and super-admin accounts need a super admin."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /users/{id}/sessions/revoke-all:
+    post:
+      tags:
+        - security
+      summary: "Sign a user out everywhere (users.update)"
+      operationId: revokeUserSessions
+      description: "{revoked: n}. Audited user.sessions.revoke_all."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /users/{id}/sessions/{sessionId}:
+    delete:
+      tags:
+        - security
+      summary: "Revoke one session of a user (users.update)"
+      operationId: revokeUserSession
+      description: "Audited user.session.revoke. Foreign session id 404."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /users/{id}/2fa/reset:
+    post:
+      tags:
+        - security
+      summary: "Reset a user's 2FA (super admin)"
+      operationId: resetUserTwoFactor
+      description: "Removes the secret and recovery codes and ends the user's sessions. 409 when 2FA is off; 403 for oneself. Audited user.2fa.reset."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /settings/security:
+    get:
+      tags:
+        - security
+      summary: "Security settings (settings.manage)"
+      operationId: getSecuritySettings
+      description: "{require_2fa_roles:[role keys], roles:[{key,name}]}."
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - security
+      summary: "Update security settings (super admin)"
+      operationId: updateSecuritySettings
+      description: "Users of the listed roles without 2FA get 403 TWO_FACTOR_REQUIRED (except /auth/me, logout and enrollment) until they enrol. Unknown role 400."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - require_2fa_roles
+              properties:
+                require_2fa_roles:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: "OK."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
 components:
   securitySchemes:
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: "METRICS_TOKEN (env, >= 16 chars) for GET /metrics from a non-loopback scraper."
     cookieAuth:
       type: apiKey
       in: cookie
@@ -5091,7 +5762,7 @@ components:
           schema:
             "$ref": "#/components/schemas/ErrorBody"
     Forbidden:
-      description: "FORBIDDEN: missing permission, out of scope, or CSRF_REJECTED (bad/missing Origin)."
+      description: "FORBIDDEN: missing permission, out of scope, or CSRF_REJECTED (bad/missing Origin). TWO_FACTOR_REQUIRED (403, §35.3): the role requires 2FA and the user has not enrolled yet."
       content:
         application/json:
           schema:
@@ -5163,6 +5834,7 @@ components:
                 - VALIDATION_ERROR
                 - UNAUTHENTICATED
                 - FORBIDDEN
+                - TWO_FACTOR_REQUIRED
                 - NOT_FOUND
                 - CONFLICT
                 - BATCH_FULL

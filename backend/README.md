@@ -70,6 +70,8 @@ npm start                 # or: npm run dev  (auto-restart on change)
 | `MAIL_FROM` | `VIDYORA <no-reply@vidyora.local>` | sender, e.g. `VIDYORA <no-reply@vidyora.in>` |
 | `PUBLIC_ORIGIN` | request origin | `https://your-domain` — used for links in mails (required in production for reset mails), YouTube OAuth, WebSocket origin |
 | `EMAIL_TEST_RATE_LIMIT` | 10 | test emails per super admin per hour |
+| `PERMISSION_CACHE_TTL_MS` | 30000 | per-process role-permission cache; edits apply at once on the same instance, others within the TTL (`0` = off) |
+| `TWO_FACTOR_RATE_LIMIT` | 10 | §35: failed 2FA requests (verify/setup/enable/disable/regenerate) per IP per 15 min |
 | `SEED_DEMO` | 0 | production only: `1` seeds the demo users/data |
 | `ALLOW_DEMO_ACCOUNTS` | 0 | production only: `1` lets the server start while demo passwords exist (demo servers) |
 
@@ -225,6 +227,30 @@ Fresh demo DBs include two playable recordings (a real 4-second WebM clip), two 
 *Disconnect* revokes the token at Google and deletes it locally. Developer tip: the Google endpoints can be redirected for
 testing with `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_OAUTH_REVOKE_URL`, `YOUTUBE_API_BASE`, `YOUTUBE_UPLOAD_BASE`.
 
+## Account security: 2FA + sessions (§35, contract `../docs/ARCHITECTURE.md` §35)
+
+Code: `src/modules/security/` (`totp.js` RFC 6238/4226 + base32 on `node:crypto`, `security.service.js` 2FA,
+`sessions.service.js` tracked sessions, routes/controller/schemas) and `src/db/migrate-security.js` (tables `user_totp`,
+`user_recovery_codes`, `twofa_challenges`, `sessions`; setting `require_2fa_roles`).
+
+- **TOTP** (SHA1, 6 digits, 30 s, ±1 step; a step is accepted once — replay protection). Secret encrypted with
+  `APP_ENCRYPTION_KEY` (AAD `totp:<userId>`), shown once at setup. 10 single-use recovery codes stored as HMAC-SHA256.
+- **Login**: password OK + 2FA on → `{two_factor_required:true}` + `vid_2fa` challenge cookie (5 min, single use, max 5
+  attempts) → `POST /auth/2fa/verify {code | recovery_code}` → session. 5 wrong codes / 15 min → 2FA locked 15 min (429);
+  per-IP limiter `TWO_FACTOR_RATE_LIMIT`.
+- **Endpoints**: `GET /auth/2fa/status`, `POST /auth/2fa/setup {password}`, `/enable {code}`, `/disable {password, code|recovery_code}`,
+  `/recovery-codes {password, code}`, `/verify`; `GET /auth/sessions`, `DELETE /auth/sessions/:id`,
+  `POST /auth/sessions/revoke-others`; admin (`users.update`) `GET /users/:id/sessions`, `DELETE /users/:id/sessions/:sessionId`,
+  `POST /users/:id/sessions/revoke-all`; super admin `POST /users/:id/2fa/reset`; `GET /settings/security` (settings.manage),
+  `PUT /settings/security {require_2fa_roles}` (super admin).
+- **Policy**: roles in `require_2fa_roles` without 2FA get 403 `TWO_FACTOR_REQUIRED` everywhere except `GET /auth/me`,
+  logout and the enrollment endpoints (`authenticateEnrollment`), and cannot open live rooms.
+- **Sessions**: JWT carries `sid`; `authenticate` requires a live `sessions` row (not revoked/expired, same token_version).
+  IP stored truncated (/24, /48), user agent as a summary only; `last_seen_at` refreshed at most once a minute. Tokens
+  issued before this version (no `sid`) are rejected — everyone signs in once after upgrading. Live rooms drop revoked
+  sessions on the next sweep.
+- Lost phone: the user signs in with a recovery code, or a super admin uses **Users → Reset 2FA** (audited, ends sessions).
+
 ## Tests
 
 ```bash
@@ -251,6 +277,9 @@ v5 adds `email.test.js` (outbox mode: RBAC, every mail kind, no enumeration, esc
 purge), `email-smtp.test.js` (a tiny local SMTP server on `node:net`: delivery, AUTH, failures, credentials never exposed),
 `email-prod.test.js` (production redaction of reset mails, `PUBLIC_ORIGIN` links, demo-password check) and
 `bootstrap.test.js` (child processes with `NODE_ENV=production`: seed gating, `create-admin`, boot refusal).
+§35 adds `security2fa.test.js` (RFC 6238 Appendix B + RFC 4226 vectors, enrollment, two-step login, challenge reuse/expiry,
+replay, recovery codes single-use + regenerate, lockout, disable, policy enforcement incl. WebSocket, sessions incl. another
+device / revoke-others / admin revoke / live-room drop, admin 2FA reset, RBAC, no secrets or codes in responses, audit or logs).
 
 ## Folder structure
 
@@ -276,7 +305,7 @@ backend/
     │   ├── migrate-v5.js / create-admin.js   v5 email_outbox · create/promote a super admin (CLI)
     │   └── reset.js            delete DB → migrate → seed
     ├── middleware/
-    │   ├── authenticate.js     vid_token cookie → JWT → user + permissions reloaded from DB; suspended rejected
+    │   ├── authenticate.js     vid_token cookie → JWT → live session row (§35) → user + permissions reloaded from DB; suspended rejected; 2FA policy
     │   ├── requirePermission.js requirePermission(...keys) (super_admin implicit all)
     │   ├── validate.js         validate(zodSchema, 'body'|'query'|'params')
     │   ├── rateLimiters.js     login / register / enquiry / general API limits
@@ -295,6 +324,7 @@ backend/
     utils/crypto.js · jobs.js   AES-256-GCM secrets at rest · in-process job queue (YouTube uploads)
     utils/mailer.js · mailTemplates.js · bootstrap.js   v5 SMTP/outbox mailer · mail templates · demo-password boot check
     modules/email               v5 /email/status, /email/outbox, /email/test
+    modules/security            §35 TOTP 2FA, recovery codes, login challenge, sessions, require_2fa_roles (db/migrate-security.js)
 ```
 
 Layering: **routes** (auth + permission + validation middleware) → **controller** (HTTP + audit log) →
@@ -310,6 +340,8 @@ Layering: **routes** (auth + permission + validation middleware) → **controlle
 - Link fields (`url`, `meeting_url`, `recording_url`) accept only `http(s)://`, `/path` or `#` (no `javascript:`).
 - Login: 10 failed attempts / 15 min per IP, plus a per-account lock (5 failures / 15 min → locked 15 min). `password_hash` is never returned.
 - Sessions carry `token_version`: password change/reset, logout, suspension, role change and anonymize revoke all existing cookies.
+- §35: every session is a `sessions` row (listable/revocable by the user and by admins); optional TOTP 2FA with recovery codes,
+  replay protection and lockout; super admins can require 2FA per role.
 - CSRF: state-changing `/api` requests need a same-origin `Origin`/`Referer` (403 `CSRF_REJECTED` otherwise).
 - Password reset tokens: 32 random bytes, stored as SHA-256, single use, 30 min; forgot-password never reveals whether an account exists.
 - Mail (v5): `SMTP_PASS` never logged/returned; reset links never logged, not stored in production; production mail links

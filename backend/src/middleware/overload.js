@@ -32,8 +32,10 @@ export const limits = {
 
 // admit = probability that a new non-critical API request is admitted (AIMD: ×0.7 − 0.02 per overloaded 500 ms,
 // +0.15 per calm 250 ms). Proportional shedding keeps goodput near capacity instead of rejecting everything.
-const state = { admit: 1, elu: 0, lagMs: 0, inflight: 0, heavy: 0, heapRatio: 0, shedding: false, shedCount: 0, since: 0, overPrev: false };
-export const overloadState = () => ({ ...state, limits: { ...limits } });
+// shedCount is per shedding episode (log line); shedTotal / shedByReason / deadlineTotal / abandoned are monotonic (metrics).
+const state = { admit: 1, elu: 0, lagMs: 0, inflight: 0, heavy: 0, heapRatio: 0, shedding: false, shedCount: 0, since: 0, overPrev: false,
+  shedTotal: 0, shedByReason: {}, deadlineTotal: 0, abandoned: 0 };
+export const overloadState = () => ({ ...state, shedByReason: { ...state.shedByReason }, limits: { ...limits } });
 
 let histogram = null;
 let eluPrev = null;
@@ -84,6 +86,7 @@ export function _setOverloadForTest(patch) { Object.assign(state, patch); }
 
 const CRITICAL = [
   /^\/api\/v1\/health(\/ready)?$/,
+  /^\/api\/v1\/metrics$/, // monitoring must keep working exactly when the instance is overloaded (auth checked in the handler)
   /^\/api\/v1\/auth\/logout$/,
   /^\/api\/v1\/student\/tests\/\d+\/(start|answers|submit)$/, // never drop an exam answer
 ];
@@ -104,6 +107,9 @@ export const isHeavy = (req) => req.method !== 'GET' && /^multipart\//i.test(req
 
 function reject(req, res, reason, retryAfter = 2) {
   state.shedCount += 1;
+  state.shedTotal += 1;
+  state.shedByReason[reason] = (state.shedByReason[reason] || 0) + 1;
+  req.metricsRoute = '(shed)'; // metrics label: rejected before routing
   res.set('Retry-After', String(retryAfter));
   res.set('Cache-Control', 'no-store');
   res.set('X-Content-Type-Options', 'nosniff'); // runs before the helmet headers (cheap rejection path)
@@ -114,7 +120,7 @@ function reject(req, res, reason, retryAfter = 2) {
 /** Mount on /api before body parsing (so shed requests cost almost nothing). */
 export function loadShedder(req, res, next) {
   // The client already gave up (socket closed while the request waited in buffers): do no work for it at all.
-  if (req.socket?.destroyed) { state.abandoned = (state.abandoned || 0) + 1; return undefined; }
+  if (req.socket?.destroyed) { state.abandoned += 1; return undefined; }
   if (limits.disabled || isCritical(req)) return admit(req, res, next, false);
   const heavy = isHeavy(req);
   if (heavy) {
@@ -147,6 +153,7 @@ function admit(req, res, next, heavy) {
     deadline = setTimeout(() => {
       if (res.headersSent) return;
       req.timedOut = true;
+      state.deadlineTotal += 1;
       logger.warn('request deadline exceeded', { request_id: req.id, method: req.method, path: p, deadline_ms: limits.deadlineMs });
       res.set('Retry-After', '5');
       fail(res, 503, 'SERVICE_UNAVAILABLE', 'The request took too long. Please try again.');

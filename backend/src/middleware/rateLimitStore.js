@@ -63,3 +63,100 @@ export function rateLimitStoreKind() {
   return rateLimitInstances() > 1 ? 'sqlite' : 'memory';
 }
 export const useSharedStore = () => rateLimitStoreKind() === 'sqlite';
+
+/**
+ * §34.x Write-batched shared store for HIGH-VOLUME, coarse budgets (the global API limiter: 2000 / 15 min).
+ * The exact store above does one UPSERT per request; with 4 instances that is ~1 000 cross-process write locks per
+ * second, and SQLite's busy wait runs ON the event loop (measured: lag spikes → load shedding at 40–65 % CPU).
+ * This store counts in memory and merges the deltas into the same `rate_limits` table once per `RATE_LIMIT_FLUSH_MS`
+ * (default 1000) in ONE transaction per instance; every flush returns the global totals. Accuracy: a client can exceed
+ * the budget by at most what it sends to the other instances within one flush interval — irrelevant for a
+ * 2000-request budget, which is why the security limiters (login, reset, register …) keep the exact store.
+ */
+export class BatchedSqliteRateLimitStore {
+  constructor(prefix, { flushMs = Number(process.env.RATE_LIMIT_FLUSH_MS) || 1000 } = {}) {
+    this.prefix = `${prefix}:`;
+    this.localKeys = false;
+    this.flushMs = flushMs;
+    this.entries = new Map(); // key → { shared, pending, resetAt }
+    this.timer = null;
+  }
+
+  init(options) {
+    this.windowMs = options.windowMs;
+    if (!this.timer) {
+      this.timer = setInterval(() => this.flush(), this.flushMs);
+      this.timer.unref();
+    }
+  }
+
+  entry(key, now) {
+    let e = this.entries.get(key);
+    if (e && e.resetAt <= now) { this.entries.delete(key); e = null; }
+    if (!e) {
+      // First sight in this process (or new window): start from the shared count (a WAL read never blocks writers).
+      let r;
+      try { r = db.prepare('SELECT hits, reset_at FROM rate_limits WHERE key = ? AND reset_at > ?').get(this.prefix + key, now); } catch { r = null; }
+      e = { shared: r?.hits ?? 0, pending: 0, resetAt: r?.reset_at ?? now + this.windowMs };
+      this.entries.set(key, e);
+    }
+    return e;
+  }
+
+  async get(key) {
+    const now = Date.now();
+    const e = this.entry(key, now);
+    return { totalHits: e.shared + e.pending, resetTime: new Date(e.resetAt) };
+  }
+
+  async increment(key) {
+    const now = Date.now();
+    const e = this.entry(key, now);
+    e.pending += 1;
+    return { totalHits: e.shared + e.pending, resetTime: new Date(e.resetAt) };
+  }
+
+  async decrement(key) {
+    const e = this.entries.get(key);
+    if (e) e.pending -= 1;
+  }
+
+  async resetKey(key) {
+    this.entries.delete(key);
+    try { db.prepare('DELETE FROM rate_limits WHERE key = ?').run(this.prefix + key); } catch { /* next flush */ }
+  }
+
+  /** Merge pending deltas into the shared table (one transaction) and refresh the global totals. */
+  flush(now = Date.now()) {
+    const dirty = [];
+    for (const [key, e] of this.entries) {
+      if (e.resetAt <= now) { this.entries.delete(key); continue; }
+      if (e.pending !== 0) dirty.push([key, e]);
+    }
+    if (!dirty.length) return 0;
+    const up = db.prepare(`
+      INSERT INTO rate_limits (key, hits, reset_at) VALUES (?, MAX(?, 0), ?)
+      ON CONFLICT(key) DO UPDATE SET
+        hits     = MAX(CASE WHEN rate_limits.reset_at <= ? THEN 0 ELSE rate_limits.hits END + ?, 0),
+        reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+      RETURNING hits, reset_at`);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const [key, e] of dirty) {
+          const r = up.get(this.prefix + key, e.pending, e.resetAt, now, e.pending, now);
+          e.shared = r.hits;
+          e.resetAt = r.reset_at;
+          e.pending = 0;
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        try { db.exec('ROLLBACK'); } catch { /* not in a transaction */ }
+        throw err; // pending deltas are kept for the next attempt
+      }
+    } catch {
+      return -1; // busy / closed: pending deltas are retried on the next tick
+    }
+    return dirty.length;
+  }
+}

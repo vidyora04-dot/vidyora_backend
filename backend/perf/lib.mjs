@@ -106,7 +106,7 @@ export function makeClient(base, { sockets = 256 } = {}) {
  */
 export function sessionFactory({ request, rec, fixtures, secret, think = 1000 }) {
   const pause = () => (think > 0 ? sleep(think / 2 + Math.random() * think) : Promise.resolve());
-  const tokenFor = (id, role) => `vid_token=${jwt.sign({ sub: id, role, tv: 0 }, secret, { algorithm: 'HS256', expiresIn: '8h' })}`;
+  const tokenFor = (id, role, sid) => `vid_token=${jwt.sign({ sub: id, role, tv: 0, ...(sid ? { sid } : {}) }, secret, { algorithm: 'HS256', expiresIn: '8h' })}`;
   const hitAs = (ip) => async (cat, method, path, opts = {}) => {
     const r = await request(method, path, { ...opts, ip });
     if (r.status === -1) return r; // generator stopped
@@ -117,7 +117,7 @@ export function sessionFactory({ request, rec, fixtures, secret, think = 1000 })
 
   async function student(hit) {
     const s = fixtures.students[rnd(fixtures.students.length)];
-    let cookie = tokenFor(s.id, 'student');
+    let cookie = tokenFor(s.id, 'student', s.sid);
     if (Math.random() < 0.10) {
       const r = await hit('login', 'POST', '/api/v1/auth/login', { body: { email: s.email, password: fixtures.password } });
       const sc = r.headers?.['set-cookie']?.find((c) => c.startsWith('vid_token='));
@@ -149,7 +149,7 @@ export function sessionFactory({ request, rec, fixtures, secret, think = 1000 })
 
   async function teacher(hit) {
     const t = fixtures.teachers[rnd(fixtures.teachers.length)];
-    const cookie = tokenFor(t.id, 'teacher');
+    const cookie = tokenFor(t.id, 'teacher', t.sid);
     await hit('read', 'GET', '/api/v1/dashboard/teacher', { cookie }); await pause();
     await hit('read', 'GET', '/api/v1/classes?limit=20', { cookie }); await pause();
     await hit('read', 'GET', '/api/v1/doubts?limit=20', { cookie }); await pause();
