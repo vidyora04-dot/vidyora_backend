@@ -6,3 +6,5 @@ export function list(req, res) {
   const { rows, meta } = service.list(req.valid.query, getPagination(req.query));
   return ok(res, rows, meta);
 }
+
+export const facets = (req, res) => ok(res, service.facets());

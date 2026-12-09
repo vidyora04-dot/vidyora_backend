@@ -7,10 +7,21 @@
 #
 #   docker compose up -d --build              # app only (nginx runs on the host, see deploy/nginx.conf)
 #   docker compose --profile turn up -d       # app + coturn TURN server (deploy/coturn/turnserver.conf)
+#   docker compose --profile scale up -d      # §34: primary (5000) + 3 workers (5001-5003) sharing DB + uploads;
+#                                             #      set RATE_LIMIT_INSTANCES=4 in backend/.env and enable the worker
+#                                             #      lines of both upstreams in deploy/nginx.conf (docs/DEPLOY.md "Scaling")
 name: vidyora
 
+# §34: every app container restarts on crash (restart: unless-stopped) and is health-checked on /api/v1/health/ready.
+x-app-healthcheck: &app-healthcheck
+  test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||5000)+'/api/v1/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+  interval: 15s
+  timeout: 5s
+  start_period: 30s
+  retries: 3
+
 services:
-  app:
+  app: &app
     build:
       context: .
       dockerfile: Dockerfile
@@ -32,6 +43,9 @@ services:
       WEBSITE_DIR: /app/website
       PORTAL_DIR: /app/portal
       NPM_CONFIG_CACHE: /tmp/.npm   # root filesystem is read-only; npm (create-admin) writes here
+      INSTANCE_ROLE: primary        # §34: runs schedulers + background jobs (exactly one primary per host)
+      INSTANCE_ID: app
+      LOG_FORMAT: json
     # Only nginx on the same machine may reach the app — never publish 5000 to the internet.
     ports:
       - "127.0.0.1:5000:5000"
@@ -39,7 +53,8 @@ services:
       - vidyora_data:/app/backend/data         # SQLite database
       - vidyora_uploads:/app/backend/uploads   # uploaded files + recordings
       - ./backups:/app/backend/backups         # scripts/backup-db.sh output (host folder, chown 1000:1000)
-    stop_grace_period: 20s
+    healthcheck: *app-healthcheck
+    stop_grace_period: 20s        # > SHUTDOWN_TIMEOUT_MS (10 s): SIGTERM drains, then exit
     read_only: true
     tmpfs:
       - /tmp
@@ -52,6 +67,38 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+
+  # §34 workers (profile "scale"): same image/env/volumes, serve requests only. Each has its own loopback port so
+  # nginx can address it (round robin for the API, consistent hash by class_id for live rooms).
+  app-w1:
+    <<: *app
+    profiles: ["scale"]
+    container_name: vidyora-app-w1
+    ports: ["127.0.0.1:5001:5000"]
+    environment: &worker-env
+      NODE_ENV: production
+      PORT: "5000"
+      TRUST_PROXY: loopback,uniquelocal
+      DB_PATH: /app/backend/data/vidyora.db
+      UPLOADS_DIR: /app/backend/uploads
+      BACKUP_DIR: /app/backend/backups
+      WEBSITE_DIR: /app/website
+      PORTAL_DIR: /app/portal
+      NPM_CONFIG_CACHE: /tmp/.npm
+      INSTANCE_ROLE: worker
+      LOG_FORMAT: json
+  app-w2:
+    <<: *app
+    profiles: ["scale"]
+    container_name: vidyora-app-w2
+    ports: ["127.0.0.1:5002:5000"]
+    environment: *worker-env
+  app-w3:
+    <<: *app
+    profiles: ["scale"]
+    container_name: vidyora-app-w3
+    ports: ["127.0.0.1:5003:5000"]
+    environment: *worker-env
 
   # Optional TURN relay for VIDYORA Live (needed for many mobile / office networks).
   # Host networking because TURN uses a wide UDP port range. Edit deploy/coturn/turnserver.conf first.

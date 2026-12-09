@@ -7,6 +7,7 @@ import { jitsiRoomUrl } from '../utils/jitsi.js';
 import { migrateV3 } from './migrate-v3.js';
 import { migrateV4 } from './migrate-v4.js';
 import { migrateV5 } from './migrate-v5.js';
+import { migrateV6 } from './migrate-v6.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -89,6 +90,7 @@ export function migrate() {
   migrateV3(); // v3 tables/columns/settings + §25 security columns (src/db/migrate-v3.js)
   migrateV4(); // v4 live/recordings/youtube tables (src/db/migrate-v4.js)
   migrateV5(); // v5 email_outbox (src/db/migrate-v5.js)
+  migrateV6(); // v6 §34 performance indexes, health probe, shared rate limits, user_version (src/db/migrate-v6.js)
 
   transaction(() => {
     const insRole = db.prepare('INSERT OR IGNORE INTO roles (key, name, description, is_system) VALUES (?, ?, ?, 1)');

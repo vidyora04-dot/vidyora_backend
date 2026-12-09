@@ -1,4 +1,4 @@
-import { db } from '../../db/connection.js';
+import { db, transaction } from '../../db/connection.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { likeTerm, pageMeta } from '../../utils/pagination.js';
 import {
@@ -200,7 +200,14 @@ export function publish(user, id) {
 export function close(user, id) {
   const t = accessibleTest(user, id);
   if (t.status === 'draft') throw ApiError.conflict('A draft test cannot be closed; publish it or delete it');
-  db.prepare("UPDATE tests SET status = 'closed', updated_at = ? WHERE id = ?").run(nowIso(), id);
+  transaction(() => {
+    db.prepare("UPDATE tests SET status = 'closed', updated_at = ? WHERE id = ?").run(nowIso(), id);
+    // Closing ends every running attempt with its saved answers: otherwise a student could keep answering after
+    // 'after_close' answers were revealed to everyone else.
+    const running = db.prepare("SELECT * FROM test_attempts WHERE test_id = ? AND status = 'in_progress'").all(id)
+      .map((a) => ({ ...a, answers: JSON.parse(a.answers || '{}') }));
+    for (const a of running) finalize(t, a, a.answers);
+  });
   return get(user, id);
 }
 
@@ -417,11 +424,18 @@ function inProgressAttempt(studentId, testId) {
   return { t, a };
 }
 
+/** Autosave: an idempotent merge of {qid: idx|null} into the attempt, read-merge-write in one transaction. */
 export function saveAnswers(studentId, testId, answers) {
   const { t, a } = inProgressAttempt(studentId, testId);
   if (finalizeIfExpired(t, a)) throw ApiError.conflict('Time is up for this test. Your saved answers were submitted.');
-  const merged = { ...a.answers, ...cleanAnswers(testId, answers) };
-  db.prepare("UPDATE test_attempts SET answers = ? WHERE id = ? AND status = 'in_progress'").run(JSON.stringify(merged), a.id);
+  const clean = cleanAnswers(testId, answers);
+  const merged = transaction(() => {
+    const cur = db.prepare("SELECT answers FROM test_attempts WHERE id = ? AND status = 'in_progress'").get(a.id);
+    if (!cur) throw ApiError.conflict('This test has already been submitted');
+    const next = { ...JSON.parse(cur.answers || '{}'), ...clean };
+    db.prepare("UPDATE test_attempts SET answers = ? WHERE id = ? AND status = 'in_progress'").run(JSON.stringify(next), a.id);
+    return next;
+  });
   return { saved: true, saved_at: nowIso(), answers: merged, ends_at: new Date(endsAtMs(t, a)).toISOString() };
 }
 
@@ -430,7 +444,7 @@ export function submit(studentId, testId, answers) {
   const withinTime = Date.now() <= endsAtMs(t, a) + GRACE_MS;
   // Late submissions only score what was saved before the deadline.
   const final = withinTime && answers ? { ...a.answers, ...cleanAnswers(testId, answers) } : a.answers;
-  if (!finalize(t, a, final)) throw ApiError.conflict('This test has already been submitted');
+  if (!transaction(() => finalize(t, a, final))) throw ApiError.conflict('This test has already been submitted');
   return { ...result(studentId, testId), late: !withinTime };
 }
 

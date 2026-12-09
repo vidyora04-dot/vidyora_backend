@@ -8,6 +8,21 @@ import { fail } from '../../utils/response.js';
 import * as c from './recordings.controller.js';
 import * as s from './recordings.schemas.js';
 import { uploadRecordingFile } from './recordings.storage.js';
+import { storage as storageUsage } from './recordings.service.js';
+import { ApiError } from '../../utils/ApiError.js';
+
+/** Refuse an upload that cannot fit in the quota before streaming (up to 2 GB) to disk. */
+const quotaPrecheck = (req, res, next) => {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > 0) {
+    const s = storageUsage();
+    if (s.bytes + declared - 64 * 1024 > s.quota_bytes) {
+      req.resume();
+      return next(ApiError.conflict('Recording storage quota exceeded. Delete old recordings or raise the quota in Settings.'));
+    }
+  }
+  return next();
+};
 
 const r = Router();
 const params = validate(idParam, 'params');
@@ -24,7 +39,7 @@ const uploadLimiter = limiter(60 * 60_000, 30, 'Too many uploads; try again late
 r.get('/recordings', authenticate, canAny('recordings.read', 'recordings.manage'), validate(s.listQuery, 'query'), c.list);
 r.get('/recordings/storage', authenticate, canAny('recordings.manage', 'recordings.read'), c.storage);
 r.post('/recordings', authenticate, can('recordings.record'), validate(s.startCaptureSchema), c.startCapture);
-r.post('/recordings/upload', authenticate, can('recordings.manage'), uploadLimiter, uploadRecordingFile, c.upload);
+r.post('/recordings/upload', authenticate, can('recordings.manage'), uploadLimiter, quotaPrecheck, uploadRecordingFile, c.upload);
 r.post('/recordings/external', authenticate, can('recordings.manage'), validate(s.externalSchema), c.external);
 r.put('/recordings/:id/chunks/:index', authenticate, can('recordings.record'), chunkLimiter, validate(s.chunkParams, 'params'), c.chunk);
 r.post('/recordings/:id/complete', authenticate, can('recordings.record'), params, validate(s.completeSchema), c.complete);

@@ -76,6 +76,14 @@ export function update(user, id, d) {
   assertBatchAccess(user, b);
   if (isTeacherScoped(user) && d.teacher_id !== undefined && d.teacher_id !== user.id) throw ApiError.forbidden('You cannot reassign your batch');
   if (d.course_id !== undefined) assertCourse(d.course_id);
+  if (d.course_id !== undefined && d.course_id !== b.course_id) {
+    // Moving a batch with history to another course would orphan its classes' subjects, tests and assignments (QA §31).
+    const used = db.prepare(`SELECT
+        EXISTS (SELECT 1 FROM enrollments WHERE batch_id = ?) OR EXISTS (SELECT 1 FROM live_classes WHERE batch_id = ?)
+        OR EXISTS (SELECT 1 FROM tests WHERE batch_id = ?) OR EXISTS (SELECT 1 FROM assignments WHERE batch_id = ?) AS used`)
+      .get(id, id, id, id).used;
+    if (used) throw ApiError.conflict('This batch already has students, classes, tests or assignments; its course cannot change. Create a new batch instead.');
+  }
   if (d.teacher_id !== undefined) assertTeacher(d.teacher_id);
   if (d.max_students !== undefined && d.max_students < b.enrolled_count) {
     throw ApiError.conflict(`This batch already has ${b.enrolled_count} active students; max_students cannot be lower than that`);

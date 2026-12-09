@@ -13,7 +13,9 @@ export const DEMO_PASSWORD = 'Vidyora@123';
 export function findDemoPasswordAccounts() {
   const rows = db.prepare(`
     SELECT u.email, u.password_hash FROM users u JOIN roles r ON r.id = u.role_id
-    WHERE u.email LIKE '%@vidyora.local' OR u.email LIKE '%@example.in' OR r.key IN ('super_admin', 'admin', 'teacher')`).all();
+    WHERE u.email LIKE '%@vidyora.local' OR u.email LIKE '%@example.in' OR r.key IN ('super_admin', 'admin', 'teacher')
+    -- Deterministic, most privileged first (the message lists only 10; index changes must not reorder it).
+    ORDER BY CASE r.key WHEN 'super_admin' THEN 0 WHEN 'admin' THEN 1 WHEN 'teacher' THEN 2 ELSE 3 END, u.id`).all();
   const verdict = new Map();
   const out = [];
   for (const r of rows) {

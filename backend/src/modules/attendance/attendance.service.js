@@ -30,6 +30,10 @@ export function setForClass(user, classId, records) {
   const c = findClass(classId);
   assertBatchAccess(user, c);
   if (c.status === 'cancelled') throw ApiError.conflict('Attendance cannot be marked for a cancelled class');
+  // QA §31: no attendance before the class has started (unless it was started early).
+  if (c.status !== 'live' && Date.parse(c.starts_at) > Date.now()) {
+    throw ApiError.conflict('Attendance can be marked once the class has started');
+  }
   const allowed = new Set(db.prepare("SELECT student_id FROM enrollments WHERE batch_id = ? AND status = 'active'").all(c.batch_id).map((r) => r.student_id));
   const bad = records.filter((r) => !allowed.has(r.student_id));
   if (bad.length) {

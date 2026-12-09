@@ -1,6 +1,5 @@
 import { db } from '../../db/connection.js';
 import { CLASS_SELECT, shapeClass } from '../classes/classes.service.js';
-import { inList, teacherCourseIds } from '../../utils/scope.js';
 import { nowIso } from '../../utils/sql.js';
 
 const count = (sql, ...p) => db.prepare(sql).get(...p).n;
@@ -32,7 +31,9 @@ export function teacher(userId) {
     FROM batches b JOIN courses c ON c.id = b.course_id WHERE b.teacher_id = ? ORDER BY b.id`).all(userId).map((r) => ({ ...r }));
   const upcoming_classes = db.prepare(`${CLASS_SELECT} WHERE b.teacher_id = ? AND ${UPCOMING} ORDER BY lc.starts_at LIMIT 10`)
     .all(userId, now).map(shapeClass);
-  const courseIds = teacherCourseIds(userId);
-  const open_doubts = count(`SELECT COUNT(*) AS n FROM doubts WHERE status = 'open' AND course_id IN (${inList(courseIds)})`, ...courseIds);
+  // Same scope as GET /doubts for teachers (§21): only students enrolled in the teacher's own batches of that course.
+  const open_doubts = count(`SELECT COUNT(*) AS n FROM doubts d WHERE d.status = 'open' AND EXISTS (
+    SELECT 1 FROM enrollments e JOIN batches b ON b.id = e.batch_id
+    WHERE e.student_id = d.student_id AND b.course_id = d.course_id AND b.teacher_id = ?)`, userId);
   return { batches, upcoming_classes, open_doubts };
 }

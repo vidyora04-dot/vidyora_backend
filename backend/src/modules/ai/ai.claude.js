@@ -2,6 +2,14 @@
 // and stop_reason from finalMessage(). The API key comes from env only and is never logged or sent to clients.
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../../config/env.js';
+import { breaker } from '../../utils/circuitBreaker.js';
+
+// §34: after AI_CIRCUIT_FAILURES (default 5) consecutive provider failures (network, timeout, 429/5xx/overloaded) new
+// messages fail fast with AI_UNAVAILABLE for 30 s instead of piling up 2-minute requests.
+const aiCircuit = breaker('anthropic', { failureThreshold: Number(process.env.AI_CIRCUIT_FAILURES) || 5, resetMs: 30_000 });
+const isProviderFailure = (err) => err instanceof Anthropic.APIConnectionError
+  || err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError
+  || (typeof err?.status === 'number' && err.status >= 500);
 
 let client = null;
 let clientKey = null;
@@ -39,7 +47,22 @@ export function buildParams({ system, messages }) {
 }
 
 /** Opens the stream (beta namespace so the fallbacks parameter + beta header are accepted). */
-export const openStream = (params) => getClient().beta.messages.stream(params);
+export function openStream(params) {
+  const ticket = aiCircuit.allow();
+  if (!ticket) throw new Anthropic.APIConnectionError({ message: 'AI provider circuit open' });
+  let stream;
+  try {
+    stream = getClient().beta.messages.stream(params);
+  } catch (err) {
+    aiCircuit.release(ticket);
+    throw err;
+  }
+  stream.finalMessage().then(() => aiCircuit.success(ticket), (err) => {
+    if (err instanceof Anthropic.APIUserAbortError || !isProviderFailure(err)) aiCircuit.release(ticket);
+    else aiCircuit.failure(err, ticket);
+  });
+  return stream;
+}
 
 /** Typed SDK errors → clean SSE error payloads (most specific first). Never includes the key or raw upstream text. */
 export function mapError(err) {

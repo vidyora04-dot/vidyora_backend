@@ -5,7 +5,18 @@ import { likeTerm, pageMeta } from '../../utils/pagination.js';
 import { notify, roleUserIds } from '../notifications/notifications.service.js';
 import * as users from '../users/users.service.js';
 
-const get = (id) => db.prepare('SELECT * FROM enquiries WHERE id = ?').get(id);
+// Free-session enquiries carry their class (QA §31): class_title / class_starts_at (null when none or deleted).
+const WITH_CLASS = (inner) => `SELECT e.*, lc.title AS class_title, lc.starts_at AS class_starts_at
+  FROM (${inner}) e LEFT JOIN live_classes lc ON lc.id = e.class_id`;
+
+const get = (id) => db.prepare(WITH_CLASS('SELECT * FROM enquiries WHERE id = ?')).get(id);
+
+/** GET /enquiries/:id */
+export function getOne(id) {
+  const e = get(id);
+  if (!e) throw ApiError.notFound('Enquiry');
+  return { ...e };
+}
 
 export function create(d) {
   let classId = null;
@@ -39,7 +50,8 @@ export function list({ status, type }, { search, limit, offset, page }) {
   }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = db.prepare(`SELECT COUNT(*) AS n FROM enquiries ${w}`).get(...params).n;
-  const rows = db.prepare(`SELECT * FROM enquiries ${w} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+  const rows = db.prepare(`${WITH_CLASS(`SELECT * FROM enquiries ${w} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)}
+    ORDER BY e.created_at DESC, e.id DESC`).all(...params, limit, offset);
   return { rows: rows.map((r) => ({ ...r })), meta: pageMeta({ page, limit }, total) };
 }
 
@@ -51,7 +63,8 @@ export function update(id, d) {
   return { enquiry: { ...get(id) }, before: { status: before.status } };
 }
 
-const tempPassword = () => `Vid-${crypto.randomBytes(9).toString('base64url')}`;
+// Always satisfies the password policy (letter + digit): random base64url alone lacks a digit ~13% of the time.
+const tempPassword = () => `Vid-${crypto.randomBytes(9).toString('base64url')}-${crypto.randomInt(10, 100)}`;
 
 /** Create a student account from an enquiry and mark it converted. */
 export function convert(actor, id, d) {

@@ -70,6 +70,7 @@ export function uploadRecordingFile(req, res, next) {
       filename: (r, f, cb) => cb(null, `${crypto.randomUUID()}.${extOf(f.originalname)}`),
     }),
     limits: { fileSize: max, files: 1, fields: 20, fieldSize: 16 * 1024 },
+    defParamCharset: 'utf8', // non-ASCII (e.g. Hindi) file names arrive intact
     fileFilter: (r, f, cb) => {
       const ext = extOf(f.originalname);
       const t = RECORDING_TYPES[ext];
@@ -137,5 +138,7 @@ export function readRawBody(req, max) {
     });
     req.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(parts)); } });
     req.on('error', (e) => { if (!done) { done = true; reject(e); } });
+    // Client went away mid-body: settle so the request does not hang (nothing is appended).
+    req.on('close', () => { if (!done) { done = true; reject(ApiError.validation('Upload was interrupted', [{ field: 'body', message: 'Incomplete body' }])); } });
   });
 }

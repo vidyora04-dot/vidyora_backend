@@ -35,12 +35,15 @@ const shapeStudentClass = (r) => {
 };
 import { inList, studentBatchIds, studentCourseIds } from '../../utils/scope.js';
 
-const UPCOMING = "lc.status IN ('scheduled','live') AND datetime(lc.starts_at, '+' || lc.duration_min || ' minutes') >= datetime(?)";
+// QA §31: a class belongs to exactly one tab. "upcoming" = not yet ended and not completed — cancelled ones included
+// (status 'cancelled', the timetable shows them as Cancelled); "past" = ended or completed (no future cancelled classes).
+const NOT_ENDED = "lc.status <> 'completed' AND datetime(lc.starts_at, '+' || lc.duration_min || ' minutes') >= datetime(?)";
 
-function classesFor(studentId, scope, limit = 100) {
+function classesFor(studentId, scope, limit = 100, { includeCancelled = true } = {}) {
   const ids = studentBatchIds(studentId);
   const now = new Date().toISOString();
-  const cond = scope === 'past' ? `NOT (${UPCOMING})` : UPCOMING;
+  const upcoming = includeCancelled ? NOT_ENDED : `lc.status <> 'cancelled' AND ${NOT_ENDED}`;
+  const cond = scope === 'past' ? `NOT (${NOT_ENDED})` : upcoming;
   const order = scope === 'past' ? 'DESC' : 'ASC';
   return db.prepare(`${STUDENT_CLASS_SELECT} WHERE lc.batch_id IN (${inList(ids)}) AND ${cond} ORDER BY lc.starts_at ${order} LIMIT ?`)
     .all(...ids, now, limit).map(shapeStudentClass);
@@ -50,7 +53,7 @@ export function dashboard(studentId) {
   const courseIds = studentCourseIds(studentId);
   return {
     enrollments_count: studentBatchIds(studentId).length,
-    upcoming_classes: classesFor(studentId, 'upcoming', 5),
+    upcoming_classes: classesFor(studentId, 'upcoming', 5, { includeCancelled: false }),
     open_doubts: db.prepare("SELECT COUNT(*) AS n FROM doubts WHERE student_id = ? AND status = 'open'").get(studentId).n,
     recent_materials: db.prepare(`${MATERIAL_SELECT} WHERE m.course_id IN (${inList(courseIds)}) ORDER BY m.created_at DESC, m.id DESC LIMIT 5`)
       .all(...courseIds).map(shapeMaterial),

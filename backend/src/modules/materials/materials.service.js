@@ -4,7 +4,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { likeTerm, pageMeta } from '../../utils/pagination.js';
 import { assertCourseAccess, inList, isTeacherScoped, studentCourseIds, teacherCourseIds } from '../../utils/scope.js';
 import { hasPermission } from '../../middleware/requirePermission.js';
-import { removeStored, resolveStored } from '../../utils/uploads.js';
+import { removeStored, resolveStored, safeFileName } from '../../utils/uploads.js';
 import { notify, courseStudentIds } from '../notifications/notifications.service.js';
 
 export const MATERIAL_SELECT = `
@@ -86,7 +86,7 @@ export function createFromUpload(user, d, file, ext, mime) {
   const id = transaction(() => {
     const res = db.prepare(`INSERT INTO materials (course_id, subject_id, title, type, url, description, file_path, file_name, file_size, mime_type, is_downloadable, created_by)
                             VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`)
-      .run(d.course_id, d.subject_id ?? null, d.title, type, d.description ?? null, rel, file.originalname.slice(0, 255), file.size, mime,
+      .run(d.course_id, d.subject_id ?? null, d.title, type, d.description ?? null, rel, safeFileName(file.originalname), file.size, mime,
         d.is_downloadable === false ? 0 : 1, user.id);
     const newId = Number(res.lastInsertRowid);
     // url column is NOT NULL (v1); for uploaded files it points at the protected download endpoint.

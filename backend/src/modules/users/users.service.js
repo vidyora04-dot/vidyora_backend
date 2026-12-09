@@ -3,7 +3,7 @@ import { db, transaction } from '../../db/connection.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { likeTerm, pageMeta } from '../../utils/pagination.js';
 import { nowIso } from '../../utils/sql.js';
-import { getUserView, hashPassword } from '../auth/auth.service.js';
+import { avatarUrl, getUserView, hashPassword } from '../auth/auth.service.js';
 import { teacherProfileOf } from '../profiles/profiles.service.js';
 import { removeStored } from '../../utils/uploads.js';
 
@@ -12,9 +12,14 @@ const PRIVILEGED = new Set(['admin', 'super_admin']);
 const roleByKey = (key) => db.prepare('SELECT id, key FROM roles WHERE key = ?').get(key);
 
 function targetOrThrow(id) {
-  const t = db.prepare('SELECT u.id, u.email, u.status, r.key AS role FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?').get(id);
+  const t = db.prepare('SELECT u.id, u.email, u.status, u.anonymized_at, r.key AS role FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?').get(id);
   if (!t) throw ApiError.notFound('User');
   return t;
+}
+
+/** Anonymized accounts (§25.7) are erased identities: they cannot be edited, re-activated or given a new password. */
+function assertNotAnonymized(t) {
+  if (t.anonymized_at) throw ApiError.conflict('This account has been anonymized and cannot be changed');
 }
 
 const activeSuperAdminCount = () => db.prepare(
@@ -34,7 +39,7 @@ export function list({ role, status }, { search, limit, offset, page }) {
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = db.prepare(`SELECT COUNT(*) AS n FROM users u JOIN roles r ON r.id = u.role_id ${w}`).get(...params).n;
   const rows = db.prepare(`
-    SELECT u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.created_at, u.updated_at,
+    SELECT u.id, u.name, u.email, u.phone, u.status, u.last_login_at, u.created_at, u.updated_at, u.avatar_path,
            r.key AS role, r.name AS role_name, sp.class_level, sp.city,
            (SELECT COUNT(*) FROM enrollments e WHERE e.student_id = u.id AND e.status = 'active') AS active_enrollments,
            (SELECT COUNT(*) FROM batches b WHERE b.teacher_id = u.id) AS batch_count
@@ -43,12 +48,17 @@ export function list({ role, status }, { search, limit, offset, page }) {
     ${w}
     ORDER BY u.created_at DESC, u.id DESC
     LIMIT ? OFFSET ?`).all(...params, limit, offset);
-  return { rows: rows.map((r) => ({ ...r })), meta: pageMeta({ page, limit }, total) };
+  // avatar_url / has_avatar like GET /users/:id (QA §31); the storage path itself is never returned.
+  return {
+    rows: rows.map(({ avatar_path, ...r }) => ({ ...r, avatar_url: avatarUrl(r.id, avatar_path), has_avatar: !!avatar_path })),
+    meta: pageMeta({ page, limit }, total),
+  };
 }
 
 export function getById(id) {
   const user = getUserView(id);
   if (!user) throw ApiError.notFound('User');
+  user.has_avatar = !!user.avatar_url;
   if (user.role === 'student') {
     user.enrollments = db.prepare(`
       SELECT e.id AS enrollment_id, e.status, e.enrolled_at, b.id AS batch_id, b.name AS batch_name,
@@ -85,8 +95,40 @@ export function create(actor, data) {
   return getUserView(id);
 }
 
+/**
+ * QA §31: a role change must not leave dangling ownership. A teacher who still teaches planned/active batches must have
+ * them reassigned first (completed batches keep their historical teacher); a student with active enrolments must be
+ * removed from those batches first.
+ */
+function assertRoleChangeSafe(target, newRoleKey) {
+  if (target.role === 'teacher' && newRoleKey !== 'teacher') {
+    const open = db.prepare("SELECT id, name FROM batches WHERE teacher_id = ? AND status <> 'completed' ORDER BY id").all(target.id);
+    if (open.length) {
+      throw new ApiError('CONFLICT', `Reassign this teacher's batches first: ${open.map((b) => b.name).join(', ')}`,
+        open.map((b) => ({ field: 'batches', message: `Batch #${b.id} ${b.name}` })));
+    }
+  }
+  if (target.role === 'student' && newRoleKey !== 'student') {
+    const n = db.prepare("SELECT COUNT(*) AS n FROM enrollments WHERE student_id = ? AND status = 'active'").get(target.id).n;
+    if (n) throw ApiError.conflict(`This student has ${n} active enrolment(s). Remove them from their batches first.`);
+  }
+}
+
+/** QA §31: counts of the academic records a user owns (a plain DELETE would cascade them away). */
+function academicRecords(userId) {
+  const r = db.prepare(`SELECT
+      (SELECT COUNT(*) FROM enrollments WHERE student_id = ?) AS enrollments,
+      (SELECT COUNT(*) FROM test_attempts WHERE student_id = ?) AS test_attempts,
+      (SELECT COUNT(*) FROM assignment_submissions WHERE student_id = ?) AS submissions,
+      (SELECT COUNT(*) FROM class_attendance WHERE student_id = ?) AS attendance,
+      (SELECT COUNT(*) FROM doubts WHERE student_id = ? OR answered_by = ?) AS doubts,
+      (SELECT COUNT(*) FROM batches WHERE teacher_id = ?) AS batches`).get(userId, userId, userId, userId, userId, userId, userId);
+  return Object.fromEntries(Object.entries(r).filter(([, n]) => n > 0));
+}
+
 export function update(actor, id, data) {
   const target = targetOrThrow(id);
+  assertNotAnonymized(target);
   const isSelf = target.id === actor.id;
   const newRole = data.role !== undefined ? roleByKey(data.role) : null;
   if (data.role !== undefined && !newRole) throw ApiError.validation(`Unknown role "${data.role}"`, [{ field: 'role', message: 'Unknown role' }]);
@@ -102,6 +144,7 @@ export function update(actor, id, data) {
       && ((roleChanging) || data.status === 'suspended') && activeSuperAdminCount() <= 1) {
     throw ApiError.conflict('Cannot demote or suspend the last active Super Admin');
   }
+  if (roleChanging) assertRoleChangeSafe(target, newRole.key);
   if (data.email !== undefined && db.prepare('SELECT 1 FROM users WHERE email = ? AND id <> ?').get(data.email, id)) {
     throw ApiError.conflict('An account with this email already exists');
   }
@@ -135,12 +178,18 @@ export function remove(actor, id) {
   if (target.role === 'super_admin' && target.status === 'active' && activeSuperAdminCount() <= 1) {
     throw ApiError.conflict('Cannot delete the last active Super Admin');
   }
+  const records = academicRecords(id);
+  if (Object.keys(records).length) {
+    throw new ApiError('CONFLICT', `This account has academic records (${Object.entries(records).map(([k, n]) => `${n} ${k.replace('_', ' ')}`).join(', ')}). Suspend or anonymize it instead of deleting it.`,
+      Object.entries(records).map(([k, n]) => ({ field: k, message: `${n} record(s)` })));
+  }
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   return target;
 }
 
 export function resetPassword(actor, id, newPassword) {
   const target = targetOrThrow(id);
+  assertNotAnonymized(target);
   if (PRIVILEGED.has(target.role) && !actor.isSuperAdmin) throw ApiError.forbidden('Only a Super Admin can modify admin accounts');
   db.prepare(`UPDATE users SET password_hash = ?, updated_at = ?, token_version = token_version + 1,
               failed_logins = 0, failed_window_start = NULL, locked_until = NULL WHERE id = ?`).run(hashPassword(newPassword), nowIso(), id);

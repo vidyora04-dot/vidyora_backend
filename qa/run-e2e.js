@@ -36,7 +36,7 @@ const PORT = process.env.E2E_PORT ? Number(process.env.E2E_PORT) : await freePor
 const ORIGIN = `http://localhost:${PORT}`;
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const ARTIFACTS = ensureDir(path.resolve(process.env.E2E_ARTIFACTS || path.join(QA_ROOT, 'artifacts')));
-const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security'];
+const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security', 'resilience', 'integration', 'livesession'];
 
 if (PORT === 5000) { console.error('Refusing to run on port 5000 (that is the live dev server).'); process.exit(2); }
 if (!fs.existsSync(CHROME)) { console.error(`Chrome not found at ${CHROME}. Set CHROME_PATH.`); process.exit(2); }
@@ -110,6 +110,16 @@ async function bootServer(name, extraEnv = {}, { port, logName = `server-${name}
 export class ApiClient {
   constructor(origin = ORIGIN) { this.cookie = ''; this.origin = origin; }
   async req(method, p, body) {
+    // Load shedding (503 OVERLOADED / SERVICE_UNAVAILABLE + Retry-After) is transient: wait and retry like the portal does,
+    // so a busy CI machine never fails a spec in its API setup steps.
+    for (let i = 0; ; i++) {
+      const res = await this.reqOnce(method, p, body);
+      const code = res.body && res.body.error && res.body.error.code;
+      if (res.status !== 503 || !['OVERLOADED', 'SERVICE_UNAVAILABLE'].includes(code) || i >= 5) return res;
+      await sleep(Math.min(5000, (Number(res.retryAfter) || 1) * 1000));
+    }
+  }
+  async reqOnce(method, p, body) {
     const r = await fetch(`${this.origin}/api/v1${p}`, {
       method,
       // Origin like a browser on the portal: the API rejects cookie-authenticated writes without a same-origin Origin (§21 CSRF).
@@ -119,7 +129,7 @@ export class ApiClient {
     const set = r.headers.get('set-cookie');
     if (set) this.cookie = set.split(';')[0];
     const json = await r.json().catch(() => null);
-    return { status: r.status, body: json, data: json && json.data };
+    return { status: r.status, body: json, data: json && json.data, retryAfter: r.headers.get('retry-after') };
   }
   get(p) { return this.req('GET', p); }
   post(p, b) { return this.req('POST', p, b ?? {}); }

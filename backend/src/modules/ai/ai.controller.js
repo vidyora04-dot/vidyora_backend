@@ -58,10 +58,21 @@ export async function sendMessage(req, res) {
     }
   });
 
+  // Watchdog: an upstream stream that stops sending events is aborted and reported as AI_TIMEOUT (no hung requests).
+  const idleMs = Number(process.env.AI_STREAM_IDLE_MS) || 90_000;
+  let timedOut = false;
+  let idleTimer = null;
+  const armIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { timedOut = true; stream?.abort(); }, idleMs);
+  };
+
   let streamed = '';
   try {
     stream = openStream(buildParams(turn));
+    armIdle();
     for await (const event of stream) {
+      armIdle();
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
         streamed += event.delta.text;
         send('delta', { text: event.delta.text });
@@ -86,19 +97,25 @@ export async function sendMessage(req, res) {
     audit(req, 'ai.message', 'ai_conversation', turn.conversation.id, { stop_reason: final.stop_reason, ...usage });
     send('done', { message_id: messageId, user_message_id: turn.userMessageId, content, stop_reason: final.stop_reason, usage, ai_generated: true });
   } catch (err) {
-    service.refundRequest(req.user.id); // failed calls do not use up the daily quota
-    const payload = mapError(err);
+    // Failed calls do not use up the daily quota — but a learner closing the tab mid-answer does (the tokens were
+    // spent; refunding would let repeated aborts bypass the daily limit).
+    if (!clientGone) service.refundRequest(req.user.id);
+    const payload = timedOut && !clientGone
+      ? { code: 'AI_TIMEOUT', message: 'The AI service took too long to answer. Please try again.' }
+      : mapError(err);
     if (!clientGone && payload) {
       console.error(`[ai] request failed: ${describeError(err)} [${req.id || '-'}]`);
       send('error', payload);
     }
   } finally {
     clearInterval(heartbeat);
+    clearTimeout(idleTimer);
     if (!res.writableEnded) res.end();
   }
 }
 
 export function escalate(req, res) {
+  service.assertEnabled(); // §18: every AI endpoint except status/usage/settings answers 503 AI_DISABLED when off
   const draft = service.escalationDraft(req.user, req.valid.params.id, req.body?.message_id);
   const doubt = askDoubt(req.user.id, draft);
   audit(req, 'ai.escalate', 'doubt', doubt.id, { conversation_id: req.valid.params.id });

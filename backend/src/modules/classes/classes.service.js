@@ -42,9 +42,14 @@ export function findClass(id) {
 }
 
 function batchOrThrow(batchId) {
-  const b = db.prepare('SELECT id, course_id, teacher_id, name FROM batches WHERE id = ?').get(batchId);
+  const b = db.prepare('SELECT id, course_id, teacher_id, name, status FROM batches WHERE id = ?').get(batchId);
   if (!b) throw ApiError.validation('Batch does not exist', [{ field: 'batch_id', message: 'Unknown batch' }]);
   return b;
+}
+
+/** QA §31: completed batches are closed — no new classes are scheduled into them. */
+function assertBatchOpen(b) {
+  if (b.status === 'completed') throw ApiError.conflict(`Batch "${b.name}" is completed; classes cannot be scheduled in it`);
 }
 
 function assertSubject(subjectId, courseId) {
@@ -55,7 +60,7 @@ function assertSubject(subjectId, courseId) {
   }
 }
 
-export function list(user, { from, to, batch_id, course_id, status }, { search, limit, offset, page }) {
+export function list(user, { from, to, batch_id, course_id, status, sort = 'asc' }, { search, limit, offset, page }) {
   const where = [];
   const params = [];
   if (isTeacherScoped(user)) { where.push('b.teacher_id = ?'); params.push(user.id); }
@@ -67,13 +72,14 @@ export function list(user, { from, to, batch_id, course_id, status }, { search, 
   if (search) { where.push("(lc.title LIKE ? ESCAPE '\\' OR b.name LIKE ? ESCAPE '\\')"); params.push(likeTerm(search), likeTerm(search)); }
   const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const total = db.prepare(`SELECT COUNT(*) AS n FROM live_classes lc JOIN batches b ON b.id = lc.batch_id ${w}`).get(...params).n;
-  const rows = db.prepare(`${CLASS_SELECT} ${w} ORDER BY lc.starts_at ASC, lc.id LIMIT ? OFFSET ?`).all(...params, limit, offset);
+  const rows = db.prepare(`${CLASS_SELECT} ${w} ORDER BY lc.starts_at ${sort === 'desc' ? 'DESC' : 'ASC'}, lc.id ${sort === 'desc' ? 'DESC' : 'ASC'} LIMIT ? OFFSET ?`).all(...params, limit, offset);
   return { rows: rows.map(shapeClass), meta: pageMeta({ page, limit }, total) };
 }
 
 export function create(user, d) {
   const b = batchOrThrow(d.batch_id);
   assertBatchAccess(user, b);
+  assertBatchOpen(b);
   assertSubject(d.subject_id, b.course_id);
   const res = db.prepare(`INSERT INTO live_classes (batch_id, subject_id, title, starts_at, duration_min, meeting_url, is_free, created_by)
                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -93,6 +99,7 @@ export function update(user, id, d) {
   if (d.batch_id !== undefined && d.batch_id !== current.batch_id) {
     const nb = batchOrThrow(d.batch_id);
     assertBatchAccess(user, nb);
+    assertBatchOpen(nb);
     courseId = nb.course_id;
     if (d.subject_id === undefined && current.subject_id != null) assertSubject(current.subject_id, courseId);
   }
@@ -130,6 +137,10 @@ export function end(user, id) {
 export function remove(user, id) {
   const c = findClass(id);
   assertBatchAccess(user, c);
+  // Same rule as batches (review MED 6): deleting would cascade away attendance records — cancel the class instead.
+  if (db.prepare('SELECT 1 FROM class_attendance WHERE class_id = ? LIMIT 1').get(id)) {
+    throw ApiError.conflict('This class has attendance records. Cancel it instead of deleting it.');
+  }
   db.prepare('DELETE FROM live_classes WHERE id = ?').run(id);
   return c;
 }

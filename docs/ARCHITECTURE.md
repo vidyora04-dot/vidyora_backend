@@ -985,3 +985,345 @@ Details the backend settled where §28.1/§28.2 were silent. Frontends may rely 
 - Service worker cache bumped to `v3.1.0` (precached core CSS/JS changed).
 - **Site origin**: `node scripts/set-site-origin.mjs <origin> [websiteDir] [--dry-run|--show]` rewrites the absolute SEO
   URLs in `website/` (repo default `http://localhost:5000`); see `docs/DEPLOY.md`.
+
+## 31. QA notes — core API
+
+QA pass over auth, users, roles, catalog, batches, classes, attendance, enquiries, dashboards, student, audit,
+notifications, reports, settings, calendar, profiles, exports, email and the public endpoints (92 endpoints; binding
+where it changes behaviour; ⚠ = visible to clients). Tests: `backend/test/rbac-matrix-core.test.js` (every core
+endpoint × anonymous / student / teacher / admin / super_admin, teacher/student object scope, IDOR, escalation) and
+`backend/test/qa-core.test.js` (validation, pagination, dates, duplicates, capacity, concurrency, state transitions,
+sessions/cookies, password policy, lockout, CSV/ICS injection, fuzzing) and `backend/test/qa-core-2.test.js`
+(throttle, timetable tabs, closed batches, role changes, protected deletes, outbox pagination).
+
+- **Authorization order**: `authenticate` → permission → params → body → row-level scope. A denied role therefore always
+  gets 401/403 before validation; an allowed role gets 400/404/409. Exception: `PUT /auth/me/teacher-profile` validates
+  the body before its teachers-only check (an invalid body from a non-teacher is 400, a valid one 403).
+  `super_admin` holds every permission, so it also gets 200 from `/student/*` and `/dashboard/teacher` (empty data).
+- **Row-level scope answers 403, not 404**, for existing objects outside the caller's scope (teacher → other batches'
+  batches/classes/attendance/progress/exports; student → classes/courses they are not enrolled in). Notifications of
+  other users stay 404. Filtering a list by a foreign `batch_id` returns an empty list.
+- **Pagination**: `page` < 1 / non-numeric → 1, `page` is clamped to ≤ 1 000 000 (⚠ a huge page used to answer 500);
+  `limit` < 1 / non-numeric → 20, > 100 → 100 (clamped, not 400) — ⚠ `GET /email/outbox` included (it answered 400).
+  `search` is a literal substring (`%`/`_` are escaped).
+- ⚠ **Ids** (path, query and body) must be plain decimal positive integers: `0x10`, `1e2`, `1.5`, `-1`, `0` and values
+  beyond 2^53 → 400 (hex/exponent strings were coerced before).
+- ⚠ **Date-times** (`starts_at`, `from`/`to`, test/assignment/recording dates — shared `isoDateTime`): ISO 8601 only
+  (`YYYY-MM-DD`, optionally `THH:MM[:SS[.fff]]` and `Z`/`±HH:MM`/`±HHMM`). Values without an offset are **UTC**
+  (previously the server's local zone, so an IST server shifted them by 5:30); send `+05:30` for IST wall-clock
+  input. Non-ISO strings (`12/10/2026`, `1`, `March 7`) and impossible days (`2026-02-30`, which used to roll over to
+  March) → 400. Responses are always UTC `…Z`; human texts (notifications, mails) format times in IST.
+- ⚠ **Dates** (`start_date`): `YYYY-MM-DD` of a real calendar day (`2026-02-30` → 400; it used to be stored verbatim).
+- ⚠ **Passwords** (new passwords only): ≥ 8 chars, a letter and a digit, and at most **72 bytes UTF-8** (bcrypt ignores
+  the rest; longer passwords were silently truncated). Unicode passwords are fine. Enquiry-convert temp passwords
+  always contain a digit now (≈13 % of them used to violate the policy).
+- **Sessions**: cookie `vid_token` is `HttpOnly; SameSite=Lax; Path=/; Expires=+8h`, `Secure` only in production.
+  ⚠ `POST /auth/change-password` also voids every outstanding password-reset link of the account.
+- ⚠ **Anonymized accounts** are final: `PATCH /users/:id` and `POST /users/:id/reset-password` → 409 (they could be
+  re-activated with a new password before).
+- ⚠ **`DELETE /classes/:id`** → 409 when the class has attendance records (cancel it instead), mirroring MED 6.
+- ⚠ **`PATCH /batches/:id {course_id}`** → 409 once the batch has enrolments, classes, tests or assignments.
+- **Capacity**: enrolment checks run inside one SQLite transaction, so concurrent enrolments never exceed
+  `max_students` (1..6); extra requests get 409 `BATCH_FULL`. Completed batches take no enrolments (409); suspended
+  students cannot be enrolled and suspended teachers cannot be assigned (400). `DELETE /enrollments/:id` is idempotent.
+- **Duplicates**: emails are case-insensitive (409), course slugs (409), subject names per course case-insensitive (409),
+  active enrolments (409). Concurrent identical creates (users, enquiry convert) produce exactly one 201.
+- ⚠ **Teacher dashboard** `open_doubts` now uses the same scope as `GET /doubts` (students of the teacher's own batches);
+  it used to count every open doubt of the courses they teach.
+- **Course slugs** from titles without Latin letters fall back to `course`, `course-2`, … (was `-2`).
+- **Exports**: formula-injection escaping applies to text cells only; numeric cells (e.g. negative scores) are written
+  as numbers (they were prefixed with `'`).
+- **Calendar (.ics)**: TEXT values escape CR, LF, CRLF, U+2028/2029 and drop other control characters — a bare CR in a
+  class title could inject iCalendar properties before.
+- **Broadcast `link`**: `/portal/…` path without `.`/`..` segments or encoded `.`, `/`, `\` (400 otherwise).
+- **Settings**: `reminder_minutes_before` accepts a number or numeric string; `null`, booleans and `''` → 400 (they were
+  coerced to 0/1).
+- ⚠ **Change-password throttle**: 5 wrong `current_password` within 15 min (since the last successful change/reset) →
+  429 `RATE_LIMITED` for that account, even with the right password, until the window passes, an admin resets the
+  password or the user resets it by mail. Audited as `password.change.failed` / `password.change.blocked`; counted from
+  `audit_logs`, so it is shared by all server processes and survives restarts.
+- ⚠ **Student timetable tabs** (`/student/classes`): every class is in exactly one tab. `upcoming` = not completed and
+  not yet ended (`starts_at + duration ≥ now`), **cancelled ones included** (status `cancelled`, `can_join:false`; the
+  portal shows "Cancelled"); `past` = completed or ended — future cancelled classes no longer appear there.
+  `/student/dashboard.upcoming_classes` still excludes cancelled classes.
+- ⚠ **Attendance** (`PUT /classes/:id/attendance`) → 409 before the class has started (`starts_at > now`) unless it is
+  `live` (started early). Student self check-in (`join`) keeps its 15-minute early window.
+- ⚠ **Completed batches are closed**: `POST /classes` into, or `PATCH /classes/:id {batch_id}` to, a completed batch → 409
+  (enrolments were already refused). Existing classes of a completed batch stay editable.
+- ⚠ **Role changes** (`PATCH /users/:id {role}`): a teacher who still teaches **planned/active** batches → 409 naming them
+  (reassign via `PATCH /batches/:id {teacher_id}` or complete them; completed batches keep their historical teacher); a
+  student with **active** enrolments → 409 (remove them from the batches first).
+- ⚠ **`DELETE /users/:id`** → 409 when the account has academic records — any enrolment (also removed ones), test
+  attempt, submission, attendance row, doubt asked or answered, or a batch it teaches (`error.details` lists the
+  counts). Suspend or anonymize such accounts; plain delete is only for accounts without records.
+- **Additive (frontend QA)**: `GET /enquiries` rows, the new `GET /enquiries/:id` (`enquiries.read`; 404 unknown) and
+  the `PATCH`/convert responses carry `class_title`, `class_starts_at` (the free-session class; `null` otherwise or when
+  the class was deleted). `GET /users` rows carry `avatar_url` (`/api/v1/avatars/:id` or `null`) and `has_avatar`, as
+  does `GET /users/:id` (`has_avatar` added); the storage path is never returned. `GET /classes?sort=asc|desc` orders
+  by `starts_at` (then id), default `asc`; any other value → 400.
+- **Clarified, unchanged**: `PATCH /classes/:id {status}` is a free admin correction (the `start`/`end` actions enforce
+  transitions). Reports/registrations and attendance enrolment cut-offs use UTC days.
+- **Open**: the IP-based limiters (login, register, enquiry, export, upload) are in-memory per process; behind several
+  processes use a shared store or sticky routing.
+
+## 32. QA notes — learning & media
+
+QA pass over tests, assignments, materials, doubts, AI, live, recordings and YouTube (binding where it changes behaviour;
+⚠ = visible to clients). Tests: `backend/test/rbac-matrix-media.test.js` (endpoint × anon / student / other-batch student /
+teacher / other teacher / admin / super_admin, incl. IDOR on attempts, submissions, doubts, materials, recordings, AI
+conversations, live rooms), `qa-media.test.js` (regressions + load/robustness), `qa-ai.test.js` (mock Messages API).
+
+**Recording chunks (crash/retry safe)**
+- ⚠ `PUT /recordings/:id/chunks/:index` is idempotent for the **last accepted index**: re-sending it with identical bytes
+  (lost response, client retry, concurrent duplicates) → `200 {id, next_index, size_bytes, duplicate:true}` and nothing is
+  appended; different bytes under an old index, or any other index ≠ `chunk_count` → 409 as before.
+- The DB row (`size_bytes`, `chunk_count`) is the source of truth. Before each append the file is truncated to
+  `size_bytes` (drops a torn write of a crashed request), the bytes are written + `fsync`ed, then the row is updated
+  (guarded by `chunk_count = index`). `complete` also truncates to `size_bytes`. Appends are synchronous per process, so
+  concurrent requests cannot interleave. (Temp-file + rename is not used for append-only captures: it would copy up to
+  2 GB per chunk.)
+- ⚠ The chunk body must be raw bytes: a JSON/form `Content-Type` → 400 (previously the request hung forever because the
+  JSON parser had already consumed the stream). A body aborted mid-upload commits nothing.
+- ⚠ `POST /recordings/:id/complete` on an already `ready` capture (retried complete) → 200 with the recording.
+  A capture whose file fails validation at completion is marked `failed` and its file deleted.
+- Permission is checked before state: chunk/complete/abort by someone who may not touch the recording → 403 (no longer
+  409 "not a live capture", which revealed the recording's source).
+- `POST /recordings/upload`: a declared `Content-Length` that cannot fit in the remaining quota → 409 before anything is
+  written to disk.
+
+**Uploads (all modules)**: multipart file names are decoded as UTF-8 (`defParamCharset`; Hindi names were mangled as
+latin1). Stored display names keep only the last path segment and drop control characters (`utils/uploads.safeFileName`);
+disk names stay server-generated UUIDs. SVG/HTML are never accepted (allow-list + MIME + magic bytes); zero-byte → 400.
+Recording stream Range: unparseable `Range` → 200 full body; unsatisfiable → 416 JSON + `Content-Range: bytes */size`.
+
+**Tests**: ⚠ `POST /tests/:id/close` auto-submits every in-progress attempt with its saved answers (in one transaction),
+so nobody can keep answering after `after_close` answers are revealed. Autosave (`PUT …/answers`) is a read-merge-write
+in a transaction (idempotent merge); submit/finalize is guarded by `status = 'in_progress'` (exactly once).
+
+**Live (WebSocket) under load**
+- Lock/capacity are evaluated before a second window replaces the first: an admitted user may reconnect into a locked
+  room (previously the working window was closed and the new one refused, i.e. the student was locked out);
+  capacity counts the reconnecting user once.
+- Backpressure: a socket whose unsent buffer exceeds `LIVE_MAX_BUFFERED_BYTES` (default 4 MB) is terminated (normal
+  `peer_left`), never buffered without bound. Caps: `LIVE_MAX_SOCKETS` (default 2000 per process → HTTP 503 before the
+  handshake), `LIVE_MAX_ROOMS` (500 → close 1013 `SERVER_BUSY`), whiteboard history 2 MB / 5000 ops per room, chat
+  history from the DB (last 50). Per-socket rate limits as in §27.
+- A TCP reset during the upgrade no longer raises an unhandled socket `error`; upgrade/join failures close with
+  500 / 1011 instead of crashing; close-handler bookkeeping and the room sweep never throw; frames from a replaced socket
+  are ignored; empty rooms are released.
+- ⚠ Session re-validation: every room sweep (`LIVE_SWEEP_MS`, default 30 s; one query per room) re-checks the people
+  in the room. Deleted / suspended / anonymized accounts and a changed `token_version` (logout = all devices, password or
+  role change, admin reset) → `error {code:'SESSION_ENDED', fatal:true}` + close **4001**; students whose enrolment in the
+  batch is no longer active → `error FORBIDDEN` + close 4403. Kicks were already persisted (§27). So 4001 now means
+  "replaced by another window" **or** "session ended" — the client tells them apart by the `error.code`
+  (`REPLACED` / `SESSION_ENDED`); after `SESSION_ENDED` it should go to the login page.
+
+**YouTube**: an upload `PUT` that makes no progress (no bytes taken by the connection, or no response after the last byte)
+for `YOUTUBE_STALL_MS` (default 120 s) is aborted and goes through the existing resume/retry path (query the session
+offset, resend; 4 attempts), so one dead connection can no longer hold the single-worker queue for the 6-h fetch
+timeout. Google calls also go through the platform circuit breaker (`utils/circuitBreaker.js`, §34).
+
+**AI**: ⚠ a learner closing the stream mid-answer is no longer refunded (repeated aborts bypassed the daily limit);
+upstream failures still are. A stream with no upstream event for `AI_STREAM_IDLE_MS` (default 90 s) is aborted →
+`event: error {code:'AI_TIMEOUT'}` (refunded). ⚠ `POST /ai/conversations/:id/escalate` → 503 `AI_DISABLED` when the
+assistant is off (§18 "every AI endpoint").
+
+**Platform**: SQLite `SQLITE_BUSY`/`SQLITE_LOCKED` → 503 `SERVICE_UNAVAILABLE` + `Retry-After: 2` (never 500).
+
+**Open issues (not changed)**
+- A test closed by the scheduler (past `available_until`) does not finalize attempts still inside the 60-s grace; they
+  are finalized lazily on the student's next request (scores unaffected).
+- `returned` assignments after `due_at` with `allow_late=false` cannot be resubmitted (409); teachers should extend
+  `due_at` or allow late work when returning.
+- Revoked sessions are dropped from live rooms within one sweep interval (≤ 30 s by default), not instantly.
+- YouTube uploads still run one at a time (a slow but progressing upload occupies the queue until it finishes).
+
+## 33. QA notes — frontend integration
+
+Pass over every portal page / website page against the API (method, path, body fields, response fields, pagination meta,
+error codes), per role, in the browser. New E2E specs: `qa/specs/resilience.js`, `qa/specs/integration.js`,
+`qa/specs/livesession.js` (registered in `qa/run-e2e.js`). The QA `ApiClient` retries 503 `OVERLOADED` /
+`SERVICE_UNAVAILABLE` (honours `Retry-After`) so API setup steps survive load shedding on a busy machine.
+
+**Overload handling (portal `core/api.js`)** — binding for all portal code:
+- `request()` retries **GET/HEAD** automatically, and a write **only** when the caller passes `{ retry: true }` (it must be
+  idempotent). Today only `PUT /student/tests/:id/answers` (whole-map upsert) opts in. Never set it on a create.
+- Transient = network error; 503/502/504 whose `error.code` is `OVERLOADED` / `SERVICE_UNAVAILABLE` or that has no API
+  envelope (proxy page); 429 only with a `Retry-After` ≤ 15 s. Semantic errors (503 `AI_DISABLED`, 429 daily AI limit,
+  login lockout) are final. Max 4 tries, exponential backoff + jitter (0.5 s → 8 s cap) or `Retry-After` (cap 15 s);
+  aborts honour `signal`; offline (`navigator.onLine === false`) fails fast. One non-blocking info toast
+  "High traffic — retrying…" (or "Connection problem — retrying…") per 8 s burst. Final failure → normal error state /
+  inline form alert; 503 default message "The server is very busy right now…". `ApiError` carries `retryAfter`.
+- Exam page (`student/test.js`): the local backup is `vid-exam:<test>:<attempt>` = `{v:2, dirty, answers}` (answers
+  only — no question text or PII), written on every change; `dirty` stays true until the server confirms the save.
+  On (re)start a dirty backup wins over the server copy (incl. cleared answers) and is re-sent; a clean one only fills
+  gaps. `online` event → immediate resend. Submit retries transient errors (incl. 5xx) up to 5× honouring Retry-After
+  (a repeated submit is harmless: 409 = already submitted → result), then offers "Try again" (auto-retried on
+  `online`). Backup removed after submit and on logout.
+- Website `assets/js/api.js`: GETs retried (3 tries, Retry-After ≤ 8 s); the enquiry POST is never retried; the forms
+  show a friendly 429 / 503 message.
+
+**Live (§32)**: close 4001 after `error SESSION_ENDED` → "Your session has ended" then `login.html?next=<live url>`;
+4001 after `REPLACED` → unchanged "Opened in another window" + Rejoin. 4403 after `error FORBIDDEN` (not `KICKED`) →
+"You can’t join this class any more" with "Back to my timetable", no reconnect.
+
+**§31 behaviour in the UI**: Attendance button only for live/completed/started classes (future → "Attendance opens at
+start"); the class form never offers completed batches (except a class's current one); role-change 409 lists the
+blocking batches in the dialog alert (from `error.details`); DELETE user 409 → dialog with the record counts and
+Suspend / Anonymize buttons; change-password 429 shown inline; cancelled upcoming classes show a "Cancelled" badge and
+disabled button.
+
+**Frontend fixes in this pass**
+- Past classes (staff) are newest first across pages via `GET /classes?sort=desc` (§31 additive); the recording upload
+  "Class" picker uses the newest 100 the same way. (The interim client-side workaround was removed.)
+- Student recordings and materials load every page (`fetchAll`) instead of the first 20 / 100.
+- YouTube queue uses the server-side `youtube_status` filter (was: newest 100 recordings filtered in the browser).
+- Form `maxlength`/`minlength` aligned with the API schemas (materials/test/assignment titles 150, test instructions and
+  question/explanation 3000, options 500, batch name 100, schedule note 300, settings org 100 / tagline 150 / address
+  300 / hours 100) — long input is stopped in the browser instead of a 400.
+- Optional fields can be cleared on edit (sent as `null`): batch start date + schedule note, test instructions,
+  assignment instructions.
+- Result page reads `test.subject_name` / `test.negative_marks` (nested). Recording pages show "Recorded by
+  <created_by_name>" (the API has no `teacher_name`).
+- Site settings page: "Class reminders" (`reminder_minutes_before`) and a "Live classes & recordings" form
+  (`GET/PUT /settings/media`: provider, quota GB, retention days).
+- `withStates` no longer logs/flashes an error state for a 401 (the redirect to login is already under way).
+- Service worker cache bumped to `v3.2.0`.
+
+**Verified (no change needed)**: every portal/website call's method + path exists; request bodies pass the strict
+schemas; list filters/pagination honoured; `meta {page,limit,total}` handled; stored XSS payloads in every free-text
+field render as text on all portal pages of every role and on the public website (E2E); dates/times in IST via
+`Intl` (`Asia/Kolkata`), INR via `en-IN`; double-submit blocked (busy buttons, `data-busy` on website forms);
+401 mid-page → `login?next=` → back; unknown website/portal/API URLs → 404.
+
+**Resolved by the §31 additive backend changes**: enquiries list + detail show the free-session class title and IST
+date; the users table shows avatars (`avatar_url`); past classes use `sort=desc`.
+**Open**: no portal UI yet for `GET /classes/:id/participation` and `GET /recordings/:id/views`.
+
+## 34. Platform notes (observability, health, performance, resilience, API docs) — binding
+
+Non-functional platform layer; no endpoint changes except the additions below. Runbook: docs/OPERATIONS.md.
+
+### 34.1 Contract additions (additive only)
+- **Errors**: `error.request_id` (string) — the same value as the `X-Request-Id` response header. Clients may show it
+  ("reference …"). `code`/`message`/`details` are unchanged.
+- **New error code** `OVERLOADED` → HTTP 503 with `Retry-After` (seconds). Also 503 `SERVICE_UNAVAILABLE` now carries
+  `Retry-After` (SQLite busy, request deadline, provider circuit open). Clients retry 503s with backoff honouring
+  `Retry-After`; test answers must be kept locally and re-sent (the server never sheds exam saves).
+- `GET /health/ready` 🌐 → 200 `{status:'ready', checks:{db, migrations, uploads}, version, time}` (top level + `data`)
+  or 503 `{status:'not_ready', checks}` (a failing check reads `error: …`; `shutdown:'draining'` during SIGTERM).
+  `GET /health` is unchanged (liveness).
+- `GET /openapi.yaml` 🌐 → docs/openapi.yaml (OpenAPI 3.1, `application/yaml`) when NODE_ENV ≠ production or
+  `DOCS_PUBLIC=1`; otherwise 404 `NOT_FOUND`. `test/platform.test.js` fails when a mounted route is missing from the
+  spec (or the spec lists an unmounted one) — document every new route there.
+- `/api/v1/public/*` GETs: `Cache-Control: public, max-age=60` + ETag (304) instead of `no-store`, served from a 30 s
+  in-process cache that any successful write clears (other instances converge within 30 s). Everything else under
+  `/api` stays `no-store`. Static HTML/sw.js/manifest: `no-cache` (revalidate); `?v=` assets: 1 year immutable.
+
+### 34.2 Logging
+`src/utils/logger.js`: JSON lines (pretty in development), `LOG_LEVEL`, `scrub()` + secret-key redaction for every
+field; one access record per request (method, path without query, status, duration, bytes, request_id, user_id).
+AsyncLocalStorage adds `request_id` to every log line written during a request. morgan is no longer used.
+
+### 34.3 Database (migrate-v6.js, `PRAGMA user_version = 6`)
+Pragmas: WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` (`DB_BUSY_TIMEOUT_MS`, 5 s), `temp_store=MEMORY`,
+`journal_size_limit` 64 MB; `PRAGMA optimize` at start-up and shutdown. 18 indexes from the query audit (each cited in
+migrate-v6.js). Tables: `health_probe` (readiness write check), `rate_limits` (shared limiter store).
+
+### 34.4 Resilience
+Load shedding (proportional AIMD admission on event-loop utilisation/delay/heap; exam saves, logout and health are
+never shed) + heavy-work caps + per-request deadline (`src/middleware/overload.js`), bcrypt on a worker pool
+(`src/utils/passwordHasher.js`; `auth.service.login` is async), circuit breakers (`src/utils/circuitBreaker.js`) on SMTP,
+Anthropic (`openStream`) and Google (`youtube.client call()`), bounded job queue, HTTP server timeouts, graceful
+shutdown (ready → 503, WebSockets 1001 `SERVER_SHUTDOWN`, drain ≤ 10 s, DB close) and crash handlers (log + exit 1 →
+supervisor restart). SQLITE_BUSY/LOCKED → 503 `SERVICE_UNAVAILABLE`.
+
+### 34.5 Horizontal scale (one host)
+`INSTANCE_ROLE=primary|worker` (default primary): only the primary runs the v3 scheduler, recording maintenance and
+resumes YouTube uploads. Rate limits with N instances: `RATE_LIMIT_INSTANCES=N` gives each process 1/N of every
+budget (default; nginx spreads users evenly); `RATE_LIMIT_STORE=sqlite` keeps one exact shared budget in the DB (one
+write per limited request — measurably slower under heavy load). Login lockout/throttles live in the DB already. Live rooms are in memory:
+nginx routes `/api/v1/live/ws?class_id=` and `GET /api/v1/live/classes/:id` with `hash … consistent` on the class id;
+room closes triggered through REST on another instance apply within the live sweep interval (30 s).
+docker-compose profile `scale` (primary + 3 workers), deploy/nginx.conf upstreams, systemd unit in docs/DEPLOY.md 14b.
+
+## 35. Account security (2FA, sessions) — binding
+
+Contract for TOTP two-step verification, the 2FA role policy and tracked sessions. Code: `backend/src/modules/security/`
+(`totp.js` RFC 6238 on `node:crypto`, `security.service.js`, `sessions.service.js`), tables in `src/db/migrate-security.js`.
+Portal: login second step, Profile → Security, `/portal/security-setup.html` (forced enrollment), admin users
+"Sessions" / "Reset 2FA", Settings → Security. E2E: `qa/specs/security2fa.js`.
+
+### 35.1 TOTP
+- RFC 6238: HMAC-SHA1, 6 digits, 30 s step, secret = 20 random bytes (base32, no padding). Accepted window: the current
+  step ±1. **Replay protection**: a code whose step is ≤ the last step accepted for that user is rejected (so a code is
+  usable once, and older codes never again).
+- Secret encrypted at rest with `utils/crypto.js` (`APP_ENCRYPTION_KEY`, AES-256-GCM, AAD `totp:<userId>`). It is
+  returned **once** by `POST /auth/2fa/setup` (as `secret` + `otpauth_uri`) and never again by any endpoint or log.
+- `otpauth://totp/<issuer>:<email>?secret=…&issuer=<issuer>&algorithm=SHA1&digits=6&period=30`; issuer = `org_name`
+  setting (default `VIDYORA`). The portal renders the QR code locally (own encoder, no external service).
+- **Recovery codes**: 10 per enrollment, format `xxxxx-xxxxx` (lowercase base32 alphabet, ~50 bits), stored as
+  HMAC-SHA256 (key derived from the encryption key), single-use; input is case-/space-/dash-insensitive. Returned only
+  by `enable` and `recovery-codes` (regenerate replaces all previous codes).
+- **Lockout**: 5 wrong codes (TOTP or recovery, any endpoint incl. a wrong password on setup/disable/regenerate) within
+  15 min → 2FA locked for 15 min: 429 `RATE_LIMITED` even with a right code. Plus IP limiter `twoFactorLimiter`
+  (10 failed requests / 15 min / IP). A login challenge allows at most 5 attempts.
+
+### 35.2 Endpoints (under /api/v1; 🔐 = signed in, 🔓 = signed in, also allowed while enrollment is forced)
+- 🌐 `POST /auth/login` — unchanged when 2FA is off (`{user}` + `vid_token`). ⚠ With 2FA on, a right password answers
+  `200 {two_factor_required:true, methods:['totp','recovery_code'], expires_at}` (no `user`, **no** `vid_token`) and
+  sets cookie `vid_2fa` (signed challenge, HttpOnly, SameSite=Strict, Path=`/api/v1/auth/2fa`, 5 min). Password
+  lockout rules (§21) are unchanged; a locked account never reaches the challenge.
+  Additive: a full login answer has `two_factor_setup_required: boolean` (true → the portal goes to forced enrollment).
+- 🌐 `POST /auth/2fa/verify {code} | {recovery_code}` (exactly one) — needs a valid `vid_2fa`; success → `{user,
+  recovery_codes_remaining, used_recovery_code}` + `vid_token`, clears `vid_2fa`. Missing/expired/used challenge → 401
+  `UNAUTHENTICATED` ("sign in again"); wrong code → 400 `VALIDATION_ERROR` (field `code`/`recovery_code`); locked → 429.
+- 🔓 `GET /auth/2fa/status` → `{enabled, enabled_at, pending_setup, required, recovery_codes_remaining}`.
+- 🔓 `POST /auth/2fa/setup {password}` → `{secret, otpauth_uri, issuer, account, algorithm:'SHA1', digits:6,
+  period:30}`; replaces an unfinished setup; 409 when already enabled; wrong password → 400 (field `password`).
+- 🔓 `POST /auth/2fa/enable {code}` → `{enabled:true, recovery_codes:[10]}`; 409 when no setup is pending or already
+  enabled. Signs out the user's **other** sessions (this one stays).
+- 🔐 `POST /auth/2fa/disable {password, code | recovery_code}` → `{enabled:false}`; deletes secret + codes; 409 when not
+  enabled. (Users of a required role are then forced to enrol again.)
+- 🔐 `POST /auth/2fa/recovery-codes {password, code}` → `{recovery_codes:[10]}` (old ones void).
+- 🔐 `GET /auth/sessions` → `[{id, created_at, last_seen_at, expires_at, ip, user_agent, auth_method, current}]` (active
+  sessions of the caller, newest activity first).
+- 🔐 `DELETE /auth/sessions/:id` → `{id, revoked:true, current}`; other users' / unknown / already revoked ids → 404.
+  Revoking the current session also clears the cookie (= sign out of this device only).
+- 🔐 `POST /auth/sessions/revoke-others` → `{revoked: n}`.
+- `users.update`: `GET /users/:id/sessions` (same rows, `current` always false), `DELETE /users/:id/sessions/:sessionId`,
+  `POST /users/:id/sessions/revoke-all` → `{revoked:n}`. Admin/super-admin targets need a super admin (as for other user
+  edits). 404 for an unknown user / foreign session.
+- super_admin only: `POST /users/:id/2fa/reset` → `{id, two_factor_enabled:false}`; removes secret + recovery codes and
+  ends all the user's sessions; 409 when 2FA is not enabled; not for oneself (use disable).
+- `settings.manage`: `GET /settings/security` → `{require_2fa_roles:[keys], roles:[{key, name}]}`; super_admin only:
+  `PUT /settings/security {require_2fa_roles:[keys]}` (unknown keys → 400; deduplicated).
+- `GET /auth/me`, `GET /users/:id` and `GET /users` rows gain `two_factor_enabled` (boolean); `/auth/me` also
+  `two_factor_required` and `two_factor_setup_required`.
+
+### 35.3 Policy `require_2fa_roles`
+Stored in `settings` (JSON array, default `[]`). A signed-in user whose role is listed and who has no 2FA enabled gets
+403 `TWO_FACTOR_REQUIRED` from every authenticated endpoint **except** `GET /auth/me`, `POST /auth/logout` and
+`GET /auth/2fa/status`, `POST /auth/2fa/setup`, `POST /auth/2fa/enable`. The live WebSocket upgrade is refused (401) too.
+Portal: `core/api.js` sends a 403 `TWO_FACTOR_REQUIRED` to `/portal/security-setup.html?next=…`; `requireAuth` does the
+same when `/auth/me` says `two_factor_setup_required`.
+
+### 35.4 Sessions
+- Table `sessions(id INTEGER PK, user_id, token_version, created_at, last_seen_at, expires_at, ip, user_agent,
+  auth_method 'password'|'password+totp'|'password+recovery'|'register', revoked_at, revoked_reason)`.
+  `ip` is truncated (IPv4 /24 → `203.0.113.0/24`, IPv6 /48); `user_agent` is a summary ("Chrome on Android"), never the
+  raw header. `last_seen_at`/`ip` are refreshed at most once per 60 s per session.
+- The JWT carries `sid`; `authenticate` requires a live row (same user, not revoked, not expired, `token_version` equal).
+  ⚠ Tokens without `sid` (issued before this version) are rejected → everybody signs in once after the upgrade.
+- `token_version` semantics are unchanged (§21: logout = all devices, password/role change, suspend, admin reset,
+  anonymize). A session is *active* when not revoked, not expired and its `token_version` equals the user's.
+  `POST /auth/change-password` keeps the current session (its row is moved to the new token_version).
+- Rows expired/revoked more than 30 days ago are purged at the owner's next login.
+- Live rooms: `revalidatePeers` also drops peers whose session was revoked/expired (close 4001 `SESSION_ENDED`, within
+  one sweep).
+
+### 35.5 Audit actions
+`login.2fa_challenge`, `login` (meta `{method}`), `2fa.verify.failed`, `2fa.locked`, `2fa.blocked`, `2fa.setup`,
+`2fa.enable`, `2fa.disable`, `2fa.recovery_code.used`, `2fa.recovery_codes.regenerate`, `session.revoke`,
+`session.revoke_others`, `user.session.revoke`, `user.sessions.revoke_all`, `user.2fa.reset`,
+`settings.security.update`. Meta never contains codes, secrets, URIs or tokens.

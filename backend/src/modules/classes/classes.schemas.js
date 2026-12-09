@@ -10,6 +10,7 @@ export const classesQuery = z.object({
   batch_id: opt(id),
   course_id: opt(id),
   status: opt(status),
+  sort: z.enum(['asc', 'desc']).default('asc'), // QA §31: order by starts_at
 }).loose();
 
 export const createClassSchema = z.object({

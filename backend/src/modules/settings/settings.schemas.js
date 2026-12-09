@@ -14,5 +14,7 @@ export const updateSettingsSchema = z.object({
   youtube_url: blankOr(httpUrl, 'Must be an http(s) URL').optional(),
   instagram_url: blankOr(httpUrl, 'Must be an http(s) URL').optional(),
   support_hours: str(100).optional(),
-  reminder_minutes_before: z.coerce.number().int().min(0, '0 turns reminders off').max(1440).optional(), // v3 §17 (admin-only, not public)
+  // v3 §17 (admin-only, not public). A number or numeric string; null/true/'' are rejected, not coerced to 0/1 (QA §31).
+  reminder_minutes_before: z.preprocess((v) => (typeof v === 'string' && /^\s*\d+\s*$/.test(v) ? Number(v) : v),
+    z.number({ message: 'Must be a whole number of minutes' }).int().min(0, '0 turns reminders off').max(1440)).optional(),
 }).strict().refine((d) => Object.values(d).some((v) => v !== undefined), 'Nothing to update');

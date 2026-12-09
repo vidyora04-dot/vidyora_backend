@@ -12,10 +12,18 @@ import { audit } from '../../utils/audit.js';
 import * as live from './live.service.js';
 import * as classes from '../classes/classes.service.js';
 import { findClass } from '../classes/classes.service.js';
+import { db } from '../../db/connection.js';
 
 export const WS_PATH = '/api/v1/live/ws';
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 const WB_HISTORY_BYTES = 2 * 1024 * 1024;
+const WB_HISTORY_OPS = 5000;
+/** Load caps (env-tunable): sockets per process, concurrent rooms, and per-socket unsent bytes before a slow consumer is dropped. */
+export const limits = () => ({
+  maxSockets: Number(process.env.LIVE_MAX_SOCKETS) || 2000,
+  maxRooms: Number(process.env.LIVE_MAX_ROOMS) || 500,
+  maxBuffered: Number(process.env.LIVE_MAX_BUFFERED_BYTES) || 4 * 1024 * 1024,
+});
 
 export const CLOSE = {
   ROOM_CLOSED: 4000, REPLACED: 4001, ROOM_FULL: 4008, FORBIDDEN: 4403, NOT_FOUND: 4404, CONFLICT: 4409,
@@ -64,11 +72,22 @@ function roomState(room) {
   };
 }
 
-const send = (ws, msg) => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+/**
+ * Backpressure: a socket whose unsent buffer exceeds the cap (slow / stalled consumer) is terminated instead of
+ * buffering without bound; its close handler then cleans up the room like a normal leave.
+ */
+function sendRaw(ws, data) {
+  if (ws.readyState !== 1) return false;
+  if (ws.bufferedAmount > limits().maxBuffered) { ws.terminate(); return false; }
+  ws.send(data);
+  return true;
+}
+
+const send = (ws, msg) => sendRaw(ws, JSON.stringify(msg));
 
 function broadcast(room, msg, exceptUserId) {
   const s = JSON.stringify(msg);
-  for (const p of room.peers.values()) if (p.user.id !== exceptUserId && p.ws.readyState === 1) p.ws.send(s);
+  for (const p of [...room.peers.values()]) if (p.user.id !== exceptUserId) sendRaw(p.ws, s);
 }
 
 function reject(ws, code, closeCode, message) {
@@ -129,6 +148,7 @@ const isBool = (v) => typeof v === 'boolean';
 const isId = (v) => Number.isInteger(v) && v > 0;
 
 function handleMessage(room, peer, raw, isBinary) {
+  if (room.peers.get(peer.user.id) !== peer) return undefined; // replaced / leaving socket: ignore late frames
   if (isBinary) return send(peer.ws, { type: 'error', code: 'BAD_REQUEST', message: 'Binary frames are not accepted' });
   if (!peer.bucket.take()) {
     peer.strikes += 1;
@@ -191,7 +211,9 @@ function handleMessage(room, peer, raw, isBinary) {
       } else {
         const size = Buffer.byteLength(JSON.stringify(op));
         room.wb.push(op); room.wbBytes += size;
-        while (room.wbBytes > WB_HISTORY_BYTES && room.wb.length) room.wbBytes -= Buffer.byteLength(JSON.stringify(room.wb.shift()));
+        while ((room.wbBytes > WB_HISTORY_BYTES || room.wb.length > WB_HISTORY_OPS) && room.wb.length) {
+          room.wbBytes -= Buffer.byteLength(JSON.stringify(room.wb.shift()));
+        }
       }
       return broadcast(room, { type: 'wb', user_id: peer.user.id, op }, peer.user.id);
     }
@@ -275,26 +297,52 @@ function join(ws, user, classId) {
   const adm = live.admission(user, classId);
   if (!adm.ok) return reject(ws, adm.code, adm.close, adm.message);
   const c = adm.class;
+  if (!rooms.has(c.id) && rooms.size >= limits().maxRooms) return reject(ws, 'SERVER_BUSY', 1013, 'Too many live classes right now; try again shortly');
   const room = getRoom(c);
 
-  // A second tab of the same user replaces the first one.
+  // Capacity / lock are checked BEFORE replacing an existing window: someone already admitted may reconnect
+  // (second tab, network blip) even into a locked room, and a refused join never kicks the working window.
   const old = room.peers.get(user.id);
-  if (old) { old.leaveReason = 'replaced'; old.replaced = true; send(old.ws, { type: 'error', code: 'REPLACED', message: 'You joined from another window', fatal: true }); old.ws.close(CLOSE.REPLACED, 'REPLACED'); room.peers.delete(user.id); live.participationEnd(old.participationId); broadcast(room, { type: 'peer_left', user_id: user.id, reason: 'replaced' }); }
-
-  const peers = [...room.peers.values()];
+  const others = [...room.peers.values()].filter((p) => p.user.id !== user.id);
+  const refuse = (code, close, message) => { if (!room.peers.size) rooms.delete(room.classId); return reject(ws, code, close, message); };
   if (adm.role === 'student') {
-    if (room.locked) return reject(ws, 'ROOM_LOCKED', CLOSE.LOCKED, 'The host has locked this room');
-    if (peers.filter((p) => p.role === 'student').length >= live.batchCapacity(c.batch_id)) return reject(ws, 'ROOM_FULL', CLOSE.ROOM_FULL, 'This class room is full');
-  } else if (peers.filter((p) => p.role !== 'student').length >= live.MAX_STAFF) {
-    return reject(ws, 'ROOM_FULL', CLOSE.ROOM_FULL, 'Too many staff members in this room');
+    if (room.locked && !old) return refuse('ROOM_LOCKED', CLOSE.LOCKED, 'The host has locked this room');
+    if (others.filter((p) => p.role === 'student').length >= live.batchCapacity(c.batch_id)) return refuse('ROOM_FULL', CLOSE.ROOM_FULL, 'This class room is full');
+  } else if (others.filter((p) => p.role !== 'student').length >= live.MAX_STAFF) {
+    return refuse('ROOM_FULL', CLOSE.ROOM_FULL, 'Too many staff members in this room');
   }
+
+  // A second tab of the same user replaces the first one.
+  if (old) { old.leaveReason = 'replaced'; old.replaced = true; send(old.ws, { type: 'error', code: 'REPLACED', message: 'You joined from another window', fatal: true }); old.ws.close(CLOSE.REPLACED, 'REPLACED'); room.peers.delete(user.id); live.participationEnd(old.participationId); broadcast(room, { type: 'peer_left', user_id: user.id, reason: 'replaced' }); }
+  const peers = [...room.peers.values()];
 
   const peer = {
     ws, user: { id: user.id, name: user.name, role: user.role, permissions: user.permissions, isSuperAdmin: user.isSuperAdmin },
+    tokenVersion: user.tokenVersion ?? 0,
     role: adm.role, hand: false, media: { audio: false, video: false, screen: false },
     bucket: new Bucket(200, 60), chatBucket: new Bucket(5, 0.5), strikes: 0, leaveReason: 'left',
   };
   room.peers.set(user.id, peer);
+  // Handlers first, so a failure below still leaves through the normal close path (no ghost peers).
+  ws.on('message', (raw, isBinary) => {
+    try { handleMessage(room, peer, raw, isBinary); } catch (err) {
+      console.error('[live] message handler error:', err.message);
+      send(ws, { type: 'error', code: 'INTERNAL_ERROR', message: 'Something went wrong' });
+    }
+  });
+  ws.on('close', () => {
+    try {
+      if (peer.replaced) return;
+      if (room.peers.get(user.id) === peer) room.peers.delete(user.id);
+      if (peer.participationId) live.participationEnd(peer.participationId);
+      broadcast(room, { type: 'peer_left', user_id: user.id, reason: peer.leaveReason });
+    } catch (err) {
+      console.error('[live] leave bookkeeping failed:', err.message); // event handler: never throw (would crash the process)
+    } finally {
+      if (!room.peers.size && rooms.get(room.classId) === room) rooms.delete(room.classId);
+    }
+  });
+
   peer.participationId = live.participationStart(c.id, user.id);
   if (adm.role === 'student') {
     try { live.markAttendanceFromLive(c, user.id); } catch (err) { console.error('[live] attendance mark failed:', err.message); }
@@ -310,20 +358,6 @@ function join(ws, user, classId) {
     wb_history: room.wb,
   });
   broadcast(room, { type: 'peer_joined', peer: peerView(peer) }, user.id);
-
-  ws.on('message', (raw, isBinary) => {
-    try { handleMessage(room, peer, raw, isBinary); } catch (err) {
-      console.error('[live] message handler error:', err.message);
-      send(ws, { type: 'error', code: 'INTERNAL_ERROR', message: 'Something went wrong' });
-    }
-  });
-  ws.on('close', () => {
-    if (peer.replaced) return;
-    if (room.peers.get(user.id) === peer) room.peers.delete(user.id);
-    live.participationEnd(peer.participationId);
-    broadcast(room, { type: 'peer_left', user_id: user.id, reason: peer.leaveReason });
-    if (!room.peers.size) rooms.delete(room.classId);
-  });
   return undefined;
 }
 
@@ -333,6 +367,18 @@ export function attachLiveSignaling(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false });
 
   server.on('upgrade', async (req, socket, head) => {
+    // A client resetting the TCP connection while we authenticate must not become an unhandled 'error' (crash).
+    const onSocketError = () => socket.destroy();
+    socket.on('error', onSocketError);
+    try {
+      await handleUpgrade(req, socket, head, onSocketError);
+    } catch (err) {
+      console.error('[live] upgrade failed:', err.message);
+      httpReject(socket, 500, 'Internal Server Error');
+    }
+  });
+
+  async function handleUpgrade(req, socket, head, onSocketError) {
     let url;
     try { url = new URL(req.url, 'http://x'); } catch { return httpReject(socket, 400, 'Bad Request'); }
     if (url.pathname !== WS_PATH) return httpReject(socket, 404, 'Not Found');
@@ -340,16 +386,24 @@ export function attachLiveSignaling(server) {
     if (!origin || !allowedOrigins(req).has(origin)) return httpReject(socket, 403, 'Forbidden origin');
     const classId = Number(url.searchParams.get('class_id'));
     if (!Number.isInteger(classId) || classId <= 0) return httpReject(socket, 400, 'class_id is required');
+    if (wss.clients.size >= limits().maxSockets) return httpReject(socket, 503, 'Server busy');
     const user = await authenticateUpgrade(req);
     if (!user) return httpReject(socket, 401, 'Unauthenticated');
+    if (socket.destroyed) return undefined;
     wss.handleUpgrade(req, socket, head, (ws) => {
+      socket.removeListener('error', onSocketError);
       ws.on('error', () => {});
       ws.isAlive = true;
       ws.on('pong', () => { ws.isAlive = true; });
-      join(ws, user, classId);
+      try {
+        join(ws, user, classId);
+      } catch (err) {
+        console.error('[live] join failed:', err.message);
+        reject(ws, 'INTERNAL_ERROR', 1011, 'Could not join the room; please retry');
+      }
     });
     return undefined;
-  });
+  }
 
   // Keep-alive (drop dead sockets) + close rooms whose class was ended/cancelled through the REST API.
   const timer = setInterval(() => {
@@ -358,7 +412,7 @@ export function attachLiveSignaling(server) {
       ws.isAlive = false;
       try { ws.ping(); } catch { /* closed */ }
     }
-    sweepRooms();
+    try { sweepRooms(); } catch (err) { console.error('[live] sweep failed:', err.message); }
   }, Number(process.env.LIVE_SWEEP_MS) || 30_000);
   timer.unref();
 
@@ -377,13 +431,43 @@ export const roomSnapshot = (classId) => {
   return r ? { peers: [...r.peers.values()].map(peerView), locked: r.locked, recording: r.recording } : null;
 };
 
-/** Close rooms whose class is no longer joinable (ended/cancelled/deleted elsewhere). */
+/** Close rooms whose class is no longer joinable (ended/cancelled/deleted elsewhere); drop revoked sessions. */
 export function sweepRooms() {
-  for (const classId of rooms.keys()) {
+  for (const classId of [...rooms.keys()]) {
     let status = 'completed';
     try { status = findClass(classId).status; } catch { /* deleted */ }
     if (status === 'completed' || status === 'cancelled') closeRoom(classId);
+    else revalidatePeers(classId);
   }
+}
+
+/**
+ * Sessions are checked at upgrade only, so every sweep re-validates the people in a room with one query:
+ * deleted / suspended / anonymized accounts and bumped token_version (logout-all, password or role change) are closed
+ * with 4001 (SESSION_ENDED); students no longer actively enrolled in the batch with 4403.
+ */
+export function revalidatePeers(classId) {
+  const room = rooms.get(Number(classId));
+  if (!room || !room.peers.size) return 0;
+  const ids = [...room.peers.keys()];
+  const rows = new Map(db.prepare(`
+    SELECT u.id, u.status, u.token_version,
+           EXISTS (SELECT 1 FROM enrollments e JOIN live_classes lc ON lc.batch_id = e.batch_id
+                   WHERE lc.id = ? AND e.student_id = u.id AND e.status = 'active') AS enrolled
+    FROM users u WHERE u.id IN (${ids.map(() => '?').join(', ')})`).all(room.classId, ...ids).map((r) => [r.id, r]));
+  let dropped = 0;
+  for (const p of [...room.peers.values()]) {
+    const u = rows.get(p.user.id);
+    let why = null;
+    if (!u || u.status !== 'active' || (u.token_version ?? 0) !== p.tokenVersion) why = ['SESSION_ENDED', 4001, 'Your session has ended. Please log in again.'];
+    else if (p.role === 'student' && !u.enrolled) why = ['FORBIDDEN', CLOSE.FORBIDDEN, 'You are no longer enrolled in this batch'];
+    if (!why) continue;
+    p.leaveReason = 'left';
+    send(p.ws, { type: 'error', code: why[0], message: why[2], fatal: true });
+    p.ws.close(why[1], why[0]);
+    dropped += 1;
+  }
+  return dropped;
 }
 
 /** Close a room (class ended elsewhere). */

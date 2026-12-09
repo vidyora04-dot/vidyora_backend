@@ -8,6 +8,8 @@ import { db, transaction } from './db/connection.js';
 import { nowIso } from './utils/sql.js';
 import { notify, batchStudentIds } from './modules/notifications/notifications.service.js';
 import { purgeOldMail } from './utils/mailer.js';
+import { purgeRateLimits } from './middleware/rateLimitStore.js';
+import { logger } from './utils/logger.js';
 
 const fmtTime = (iso) => new Date(iso).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
@@ -55,8 +57,9 @@ export function runSchedulerTick(now = Date.now()) {
     transaction(() => { out.tests_closed = autoCloseTests(now); });
     out.reminders = sendClassReminders(now);
     out.emails_purged = purgeOldMail(now);
+    purgeRateLimits(now); // §34 expired shared rate-limit windows
   } catch (err) {
-    console.error('[scheduler] tick failed:', err.message);
+    logger.error('scheduler tick failed', { error: err });
   }
   return out;
 }

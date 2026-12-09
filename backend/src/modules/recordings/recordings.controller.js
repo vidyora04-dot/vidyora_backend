@@ -32,6 +32,10 @@ export function startCapture(req, res) {
 export async function chunk(req, res) {
   const { id, index } = req.valid.params;
   service.precheckChunk(req.user, id, index);
+  // A JSON/form content type makes the global body parser consume the stream first; reading it again would hang.
+  if (req._body || req.readableEnded) {
+    throw ApiError.validation('Send the chunk as raw bytes (Content-Type: application/octet-stream)', [{ field: 'body', message: 'Wrong content type' }]);
+  }
   const buf = await readRawBody(req, chunkMaxBytes());
   return ok(res, service.appendChunk(req.user, id, index, buf));
 }

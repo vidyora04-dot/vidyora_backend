@@ -1,10 +1,11 @@
 // CSV for Excel: UTF-8 with BOM, CRLF, RFC 4180 quoting, formula-injection safe.
 
-/** Cells starting with = + - @ (or tab / CR, which Excel also strips) are prefixed with ' so they never run as formulas. */
+/** Text cells starting with = + - @ (or tab / CR, which Excel also strips) are prefixed with ' so they never run as
+ *  formulas. Real numbers (e.g. a negative test score) are data, not text, and are written unchanged (QA §31). */
 export function csvCell(v) {
   if (v === null || v === undefined) return '';
   let s = typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

@@ -57,7 +57,7 @@ function startServer(env) {
     const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ timeout: true, out }); }, 30_000);
     const onData = (d) => {
       out += d.toString();
-      if (!started && out.includes('VIDYORA server running')) {
+      if (!started && /VIDYORA server running|"msg":"server listening"/.test(out)) { // plain or structured (JSON) ready log
         started = true;
         child.kill('SIGTERM');
       }

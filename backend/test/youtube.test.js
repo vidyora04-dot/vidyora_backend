@@ -17,6 +17,12 @@ const json = (res, status, body, headers = {}) => { res.writeHead(status, { 'con
 
 const google = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  // 'stall': the first data PUT is never read nor answered (dead connection) — the uploader must abort and resume.
+  if (mock.mode === 'stall' && req.method === 'PUT' && url.pathname.startsWith('/session/') && !/^bytes \*\//.test(req.headers['content-range'] || '') && !mock.stalled) {
+    mock.stalled = true;
+    req.pause();
+    return undefined;
+  }
   const body = await readBody(req);
   if (url.pathname === '/token') {
     const f = new URLSearchParams(body.toString());
@@ -253,6 +259,33 @@ test('access token refresh, upload failure → failed + notification', async () 
     checklist: { teacher_consent: true, no_student_personal_data: true, not_paid_content: true } })).status, 202);
   await jobs.idle();
   assert.equal(s.q.one('SELECT youtube_status FROM recordings WHERE id = ?', id).youtube_status, 'published');
+});
+
+test('a stalled upload (no progress) is aborted after YOUTUBE_STALL_MS and resumed, not held for hours', async () => {
+  process.env.YOUTUBE_STALL_MS = '300';
+  mock.mode = 'stall';
+  mock.stalled = false;
+  try {
+    const fd = new FormData();
+    fd.append('batch_id', String(s.q.batchId('NEET 2027 – Batch A')));
+    fd.append('title', 'Stall test lesson');
+    const webm = (await import('node:fs')).readFileSync(new URL('../src/db/fixtures/sample-lesson.webm', import.meta.url));
+    fd.append('file', new Blob([webm], { type: 'video/webm' }), 'lesson.webm');
+    const up = await admin.post('/recordings/upload', fd);
+    assert.equal(up.status, 201, JSON.stringify(up.body));
+    const { id } = up.data;
+    const t0 = Date.now();
+    assert.equal((await admin.post(`/recordings/${id}/youtube`, { title: 'Stalls once', privacy: 'private',
+      checklist: { teacher_consent: true, no_student_personal_data: true, not_paid_content: true } })).status, 202);
+    await jobs.idle();
+    assert.ok(mock.stalled, 'first PUT stalled');
+    assert.ok(Date.now() - t0 < 10_000, 'the queue was not held');
+    const row = s.q.one('SELECT youtube_status, youtube_error FROM recordings WHERE id = ?', id);
+    assert.equal(row.youtube_status, 'published', row.youtube_error);
+  } finally {
+    delete process.env.YOUTUBE_STALL_MS;
+    mock.mode = 'ok';
+  }
 });
 
 test('disconnect revokes at Google and deletes tokens', async () => {

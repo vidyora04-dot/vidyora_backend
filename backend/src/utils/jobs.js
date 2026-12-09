@@ -35,8 +35,11 @@ async function pump() {
  * enqueue(name, fn, { key }) — a job with a key that is already queued/running is not added twice.
  * Returns true when queued.
  */
+const MAX_QUEUE = Number(process.env.JOBS_MAX_QUEUE) || 1000; // §34 bounded: beyond this, new jobs are refused (DB state lets them resume later)
+
 export function enqueue(name, fn, { key } = {}) {
   if (key && keys.has(key)) return false;
+  if (queue.length >= MAX_QUEUE) return false;
   if (key) keys.add(key);
   queue.push({ name, fn, key });
   setImmediate(pump);

@@ -12,7 +12,7 @@ import { findClass } from '../classes/classes.service.js';
 import {
   captureType, ensureRecordingsDir, newRelPath, removeRecordingFile, resolveRecording, readHead, RECORDING_TYPES,
 } from './recordings.storage.js';
-import { extOf } from '../../utils/uploads.js';
+import { extOf, safeFileName } from '../../utils/uploads.js';
 
 export const STALE_RECORDING_MS = 2 * 60 * 60 * 1000;
 export const playerPath = (id) => `/portal/recording.html?id=${id}`;
@@ -227,46 +227,90 @@ export function startCapture(user, d) {
 
 function captureRowFor(user, id) {
   const r = findRaw(id);
-  if (r.source !== 'live_capture') throw ApiError.conflict('This recording is not a live capture');
+  // Permission before state, so outsiders learn nothing about a recording they cannot touch.
   if (r.created_by !== user.id) throw ApiError.forbidden('Only the person who started this recording can upload to it');
+  if (r.source !== 'live_capture') throw ApiError.conflict('This recording is not a live capture');
   return r;
 }
 
-/** Validate an incoming chunk before reading its body (cheap rejects). */
+/**
+ * Validate an incoming chunk before reading its body (cheap rejects). A retry of the last accepted chunk
+ * (index === chunk_count - 1) is let through so appendChunk can answer it idempotently.
+ */
 export function precheckChunk(user, id, index) {
   const r = captureRowFor(user, id);
   if (r.status !== 'recording') throw ApiError.conflict(`Recording is ${r.status}; no more chunks accepted`);
-  if (index !== r.chunk_count) throw ApiError.conflict(`Out-of-order chunk: expected index ${r.chunk_count}, got ${index}`);
+  if (index !== r.chunk_count && !(r.chunk_count > 0 && index === r.chunk_count - 1)) {
+    throw ApiError.conflict(`Out-of-order chunk: expected index ${r.chunk_count}, got ${index}`);
+  }
   return r;
 }
 
-/** Append a chunk. Synchronous after the body has been read, so concurrent requests cannot interleave. */
+/** True when the last `buf.length` committed bytes of the capture file equal buf (a retried chunk). */
+function isRetryOfLastChunk(abs, committed, buf) {
+  if (buf.length > committed) return false;
+  const fd = fs.openSync(abs, 'r');
+  try {
+    const tail = Buffer.alloc(buf.length);
+    const got = fs.readSync(fd, tail, 0, buf.length, committed - buf.length);
+    return got === buf.length && tail.equals(buf);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Append a chunk. Synchronous after the body has been read, so concurrent requests cannot interleave.
+ * Crash/retry safety: the DB row (size_bytes, chunk_count) is the source of truth. Bytes past size_bytes on disk are
+ * left-overs of an interrupted write and are truncated before appending; the append is fsync'ed before the row is
+ * updated. A retry of the last accepted chunk with identical bytes is answered 200 without appending again
+ * (idempotent); different bytes under an old index → 409.
+ */
 export function appendChunk(user, id, index, buf) {
   if (!buf.length) throw ApiError.validation('Chunk is empty', [{ field: 'body', message: 'Empty body' }]);
   const r = precheckChunk(user, id, index);
+  const abs = resolveRecording(r.file_path);
+  if (!abs || !fs.existsSync(abs)) throw ApiError.conflict('Recording file is missing');
+  if (index === r.chunk_count - 1) {
+    if (isRetryOfLastChunk(abs, r.size_bytes, buf)) return { id: r.id, next_index: r.chunk_count, size_bytes: r.size_bytes, duplicate: true };
+    throw ApiError.conflict(`Out-of-order chunk: expected index ${r.chunk_count}, got ${index}`);
+  }
   if (index === 0) {
     const t = captureType(r.mime);
     if (!t || !t.magic(buf)) throw ApiError.validation('The first chunk is not a valid WebM/MP4 stream', [{ field: 'body', message: 'Bad container header' }]);
   }
   assertQuota(buf.length);
-  const abs = resolveRecording(r.file_path);
-  if (!abs) throw ApiError.conflict('Recording file is missing');
-  fs.appendFileSync(abs, buf);
+  const fd = fs.openSync(abs, 'r+');
+  try {
+    if (fs.fstatSync(fd).size !== r.size_bytes) fs.ftruncateSync(fd, r.size_bytes); // drop a torn previous write
+    let off = 0;
+    while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off, r.size_bytes + off);
+    fs.fsyncSync(fd);
+  } catch (err) {
+    try { fs.ftruncateSync(fd, r.size_bytes); } catch { /* best effort */ }
+    throw err;
+  } finally {
+    fs.closeSync(fd);
+  }
   const now = nowIso();
-  db.prepare('UPDATE recordings SET chunk_count = chunk_count + 1, size_bytes = size_bytes + ?, last_chunk_at = ?, updated_at = ? WHERE id = ?')
-    .run(buf.length, now, now, r.id);
+  db.prepare('UPDATE recordings SET chunk_count = chunk_count + 1, size_bytes = size_bytes + ?, last_chunk_at = ?, updated_at = ? WHERE id = ? AND chunk_count = ?')
+    .run(buf.length, now, now, r.id, index);
   return { id: r.id, next_index: index + 1, size_bytes: r.size_bytes + buf.length };
 }
 
 export function completeCapture(user, id, d) {
   const r = captureRowFor(user, id);
+  if (r.status === 'ready') return shape(r); // idempotent: a retried complete (lost response) succeeds again
   if (r.status !== 'recording') throw ApiError.conflict(`Recording is already ${r.status}`);
   if (r.chunk_count < 1) throw ApiError.conflict('No video data was uploaded');
   const abs = resolveRecording(r.file_path);
+  // Bytes beyond the committed size are an interrupted chunk write: never publish them.
+  if (abs && fs.existsSync(abs) && fs.statSync(abs).size > r.size_bytes) fs.truncateSync(abs, r.size_bytes);
   const size = abs && fs.existsSync(abs) ? fs.statSync(abs).size : 0;
   const t = captureType(r.mime);
   if (!size || !t.magic(readHead(abs))) {
-    db.prepare("UPDATE recordings SET status = 'failed', updated_at = ? WHERE id = ?").run(nowIso(), r.id);
+    db.prepare("UPDATE recordings SET status = 'failed', file_path = NULL, size_bytes = 0, updated_at = ? WHERE id = ?").run(nowIso(), r.id);
+    if (r.file_path) removeRecordingFile(r.file_path);
     throw ApiError.conflict('The recorded file is not valid');
   }
   const now = nowIso();
@@ -282,8 +326,8 @@ export function completeCapture(user, id, d) {
 
 export function abortCapture(user, id) {
   const r = findRaw(id);
-  if (r.source !== 'live_capture') throw ApiError.conflict('This recording is not a live capture');
   if (r.created_by !== user.id && !staffCanManage(user, r)) throw ApiError.forbidden('You cannot abort this recording');
+  if (r.source !== 'live_capture') throw ApiError.conflict('This recording is not a live capture');
   if (r.status !== 'recording') throw ApiError.conflict(`Recording is already ${r.status}`);
   db.prepare("UPDATE recordings SET status = 'failed', file_path = NULL, size_bytes = 0, updated_at = ? WHERE id = ?").run(nowIso(), r.id);
   if (r.file_path) removeRecordingFile(r.file_path);
@@ -303,7 +347,7 @@ export function createFromUpload(user, d, file) {
   const recordedAt = d.recorded_at ?? classRow?.starts_at ?? now;
   const id = insert({
     class_id: classRow?.id ?? null, batch_id: batchId, course_id: courseId, subject_id: subjectId, title: d.title,
-    description: d.description ?? null, source: 'upload', status: 'ready', file_path: rel, file_name: file.originalname.slice(0, 255),
+    description: d.description ?? null, source: 'upload', status: 'ready', file_path: rel, file_name: safeFileName(file.originalname),
     mime: t.mime, size_bytes: file.size, duration_sec: d.duration_sec ?? null, visibility: d.visibility ?? 'enrolled',
     consent_confirmed: d.consent_confirmed ? 1 : 0, created_by: user.id, recorded_at: recordedAt, created_at: now, updated_at: now,
     retention_until: retentionFrom(now),

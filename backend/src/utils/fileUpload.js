@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
 import { ApiError } from './ApiError.js';
-import { FILE_TYPES, INLINE_MIME, contentDisposition, extOf, resolveStored, uploadsRoot } from './uploads.js';
+import { FILE_TYPES, INLINE_MIME, contentDisposition, extOf, resolveStored, safeFileName, uploadsRoot } from './uploads.js';
 import { uploadLimiter } from '../middleware/rateLimiters.js';
 
 const MB = 1024 * 1024;
@@ -29,6 +29,7 @@ export function fileUpload({ field, subdir, exts, maxMb, required = false }) {
   const m = multer({
     storage,
     limits: { fileSize: maxMb * MB, files: 1, fields: 30, fieldSize: 128 * 1024 },
+    defParamCharset: 'utf8', // non-ASCII (e.g. Hindi) file names arrive intact
     fileFilter: (req, file, cb) => {
       const ext = extOf(file.originalname);
       if (!allowed.has(ext)) {
@@ -70,7 +71,7 @@ export function fileUpload({ field, subdir, exts, maxMb, required = false }) {
           return next(ApiError.validation('The file content does not match its type', [{ field, message: 'File content does not match its extension' }]));
         }
         req.upload = {
-          rel: `${subdir}/${req.file.filename}`, abs: req.file.path, name: req.file.originalname.slice(0, 255),
+          rel: `${subdir}/${req.file.filename}`, abs: req.file.path, name: safeFileName(req.file.originalname),
           size: req.file.size, mime: FILE_TYPES[ext].mime, ext,
         };
       } catch (e) {

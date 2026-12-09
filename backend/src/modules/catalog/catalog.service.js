@@ -71,8 +71,9 @@ function assertCategory(categoryId) {
   }
 }
 
-function uniqueSlug(base, excludeId = 0) {
-  let slug = base || 'course';
+function uniqueSlug(rawBase, excludeId = 0) {
+  const base = rawBase || 'course'; // titles without Latin letters (e.g. Hindi) slugify to '' (used to give "-2")
+  let slug = base;
   let i = 2;
   while (db.prepare('SELECT 1 FROM courses WHERE slug = ? AND id <> ?').get(slug, excludeId)) slug = `${base}-${i++}`;
   return slug;

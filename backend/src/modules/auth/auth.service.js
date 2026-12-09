@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { verifyPassword } from '../../utils/passwordHasher.js';
 import jwt from 'jsonwebtoken';
 import { db, transaction } from '../../db/connection.js';
 import { config } from '../../config/env.js';
@@ -100,15 +101,18 @@ export function register(data) {
 }
 
 /** onEvent(action, userId, meta) is called for audit-worthy failures (login.failed / login.locked). */
-export function login({ email, password }, onEvent = () => {}) {
-  const row = db.prepare(`SELECT u.id, u.password_hash, u.status, u.failed_logins, u.failed_window_start, u.locked_until
-                          FROM users u WHERE u.email = ?`).get(email);
+// §34: async — the bcrypt compare runs on the password worker pool (src/utils/passwordHasher.js), not the event loop.
+export async function login({ email, password }, onEvent = () => {}) {
+  const LOGIN_ROW = `SELECT u.id, u.password_hash, u.status, u.failed_logins, u.failed_window_start, u.locked_until
+                     FROM users u WHERE u.email = ?`;
+  let row = db.prepare(LOGIN_ROW).get(email);
   if (row?.locked_until && Date.parse(row.locked_until) > Date.now()) {
-    bcrypt.compareSync(password, DUMMY_HASH); // constant-ish timing
+    await verifyPassword(password, DUMMY_HASH); // constant-ish timing
     onEvent('login.blocked', row.id, null);
     throw new ApiError('RATE_LIMITED', lockedMessage(row.locked_until));
   }
-  const valid = bcrypt.compareSync(password, row ? row.password_hash : DUMMY_HASH);
+  const valid = await verifyPassword(password, row ? row.password_hash : DUMMY_HASH);
+  if (row) row = db.prepare(LOGIN_ROW).get(email) || row; // fresh counters: other logins may have run during the await
   if (!row || !valid) {
     if (row) {
       const lockedUntil = recordFailedLogin(row);
@@ -144,6 +148,22 @@ export function updateMe(userId, data) {
   return getUserView(userId);
 }
 
+// ---------- change-password throttle (QA §31) ----------
+export const CHANGE_PW_MAX_FAILURES = 5;
+const CHANGE_PW_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * True when the account has CHANGE_PW_MAX_FAILURES wrong current passwords in the last 15 min (since its last successful
+ * change). Counted from the audit log, so it is shared by every server process and survives restarts.
+ */
+export function changePasswordThrottled(userId) {
+  const since = new Date(Date.now() - CHANGE_PW_WINDOW_MS).toISOString();
+  return db.prepare(`SELECT COUNT(*) AS n FROM audit_logs WHERE user_id = ? AND action = 'password.change.failed' AND created_at >= ?
+    AND id > COALESCE((SELECT MAX(id) FROM audit_logs WHERE (user_id = ? AND action IN ('password.change', 'password.reset'))
+                       OR (action = 'user.password.reset' AND entity = 'user' AND entity_id = ?)), 0)`)
+    .get(userId, since, userId, userId).n >= CHANGE_PW_MAX_FAILURES;
+}
+
 export function changePassword(userId, { current_password, new_password }) {
   const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(userId);
   if (!row || !bcrypt.compareSync(current_password, row.password_hash)) {
@@ -152,8 +172,13 @@ export function changePassword(userId, { current_password, new_password }) {
   if (current_password === new_password) {
     throw ApiError.validation('New password must be different from the current one', [{ field: 'new_password', message: 'Must differ from current password' }]);
   }
-  db.prepare('UPDATE users SET password_hash = ?, updated_at = ?, token_version = token_version + 1 WHERE id = ?')
-    .run(hashPassword(new_password), nowIso(), userId);
+  const now = nowIso();
+  transaction(() => {
+    db.prepare('UPDATE users SET password_hash = ?, updated_at = ?, token_version = token_version + 1 WHERE id = ?')
+      .run(hashPassword(new_password), now, userId);
+    // An outstanding reset link must not be able to override the password that was just chosen (QA §31).
+    db.prepare('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(now, userId);
+  });
 }
 
 // ---------- password reset ----------

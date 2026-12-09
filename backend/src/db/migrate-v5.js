@@ -22,5 +22,7 @@ CREATE INDEX IF NOT EXISTS idx_email_outbox_kind ON email_outbox(kind, id);
 export function migrateV5() {
   db.exec(DDL);
   // A process that stopped mid-send leaves 'queued' rows behind; they are never retried (links may have expired).
+  // §34: only the primary — a worker (re)starting must not fail mails another running instance is still sending.
+  if ((process.env.INSTANCE_ROLE || 'primary') === 'worker') return;
   db.prepare("UPDATE email_outbox SET status = 'failed', error = 'Interrupted by a server restart' WHERE status = 'queued'").run();
 }

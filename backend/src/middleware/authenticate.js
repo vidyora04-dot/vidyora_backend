@@ -1,7 +1,7 @@
-import jwt from 'jsonwebtoken';
 import { config } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { loadAuthUser } from '../modules/auth/auth.service.js';
+import { verifySession } from '../utils/sessionToken.js';
 
 export const clearAuthCookie = (res) => res.clearCookie(config.cookieName, {
   httpOnly: true, sameSite: 'lax', secure: config.isProd, path: '/',
@@ -16,10 +16,8 @@ export function authenticate(req, res, next) {
   const token = req.cookies?.[config.cookieName];
   if (!token) return next(ApiError.unauthenticated());
 
-  let payload;
-  try {
-    payload = jwt.verify(token, config.jwt.secret, { algorithms: ['HS256'] });
-  } catch {
+  const payload = verifySession(req, token); // §34: verified once per request (shared with the rate limiter)
+  if (!payload) {
     clearAuthCookie(res);
     return next(ApiError.unauthenticated('Your session has expired. Please log in again.'));
   }

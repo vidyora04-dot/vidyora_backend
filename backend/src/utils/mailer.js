@@ -7,6 +7,10 @@ import nodemailer from 'nodemailer';
 import { config } from '../config/env.js';
 import { db } from '../db/connection.js';
 import { nowIso } from './sql.js';
+import { breaker } from './circuitBreaker.js';
+
+// §34: a dead/slow SMTP server fails fast after 5 consecutive failures (circuit open 60 s), hard timeout 60 s per send.
+const smtpCircuit = breaker('smtp', { failureThreshold: Number(process.env.SMTP_CIRCUIT_FAILURES) || 5, resetMs: 60_000, timeoutMs: 60_000 });
 
 export const MAIL_KINDS = ['password_reset', 'welcome', 'enquiry_received', 'password_changed', 'test'];
 
@@ -63,7 +67,7 @@ export function sendMail({ to, subject, text, html = null, kind, sensitive = fal
 
   const job = (async () => {
     try {
-      await getTransport().sendMail({ from: config.mail.from, to, subject, text, ...(html ? { html } : {}) });
+      await smtpCircuit.call(() => getTransport().sendMail({ from: config.mail.from, to, subject, text, ...(html ? { html } : {}) }));
       db.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ?").run(nowIso(), id);
     } catch (err) {
       const msg = safeError(err);

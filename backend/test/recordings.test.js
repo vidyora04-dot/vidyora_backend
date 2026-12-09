@@ -91,7 +91,12 @@ test('chunks: creator only, strictly sequential, size-capped, valid container', 
   const c0 = await putChunk(teacher, rec.id, 0, SAMPLE.subarray(0, half));
   assert.equal(c0.status, 200, JSON.stringify(c0.body));
   assert.equal(c0.body.data.next_index, 1);
-  assert.equal((await putChunk(teacher, rec.id, 0, SAMPLE.subarray(0, half))).status, 409); // replay
+  // Retried chunk 0 (lost response) with identical bytes is idempotent; other bytes under an old index → 409.
+  const replay = await putChunk(teacher, rec.id, 0, SAMPLE.subarray(0, half));
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.data.duplicate, true);
+  assert.equal(replay.body.data.next_index, 1);
+  assert.equal((await putChunk(teacher, rec.id, 0, SAMPLE.subarray(1, half + 1))).status, 409);
   assert.equal((await putChunk(teacher, rec.id, 1, SAMPLE.subarray(half))).status, 200);
   assert.equal((await rangeGet(teacher, rec.id)).status, 409); // not ready yet
 });
@@ -107,7 +112,7 @@ test('complete → ready, class recording_url set, enrolled students notified', 
   const notes = (await student.get('/notifications?unread=1&limit=100')).data;
   assert.ok(notes.some((n) => n.type === 'recording_ready' && n.link === `/portal/recording.html?id=${rec.id}`));
   assert.equal((await putChunk(teacher, rec.id, 2, SAMPLE.subarray(0, 10))).status, 409);
-  assert.equal((await teacher.post(`/recordings/${rec.id}/complete`, {})).status, 409);
+  assert.equal((await teacher.post(`/recordings/${rec.id}/complete`, {})).status, 200); // idempotent retry
 });
 
 test('Range streaming: 206 with the exact bytes, safe headers, one view per user per day', async () => {

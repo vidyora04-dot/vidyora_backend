@@ -22,12 +22,15 @@ import recordingsRoutes from './modules/recordings/recordings.routes.js'; // v4 
 import youtubeRoutes from './modules/youtube/youtube.routes.js'; // v4 §24
 import emailRoutes from './modules/email/email.routes.js'; // v5 §28.1
 import { v3Routes } from './routes-v3.js'; // v3 §16–18
-import { healthHandler } from './health.js';
+import { healthHandler, readyHandler } from './health.js';
+import { openapiHandler } from './openapi.js';
 
 const api = Router();
 
 // Contract: GET /health → { "status": "ok" } (also wrapped-compatible: success flag added).
 api.get('/health', healthHandler); // v3: adds db + version, 503 when the database is unreachable
+api.get('/health/ready', readyHandler); // §34 readiness: DB writable, schema current, uploads writable; 503 while draining
+api.get('/openapi.yaml', openapiHandler); // §34 docs/openapi.yaml — only outside production or with DOCS_PUBLIC=1
 
 for (const r of v3Routes) api.use(r); // before v1/v2 so /classes/calendar.ics wins over /classes/:id
 

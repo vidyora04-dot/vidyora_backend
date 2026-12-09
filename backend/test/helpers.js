@@ -16,6 +16,11 @@ export async function startServer({ seed: doSeed = true, beforeBoot, env = {} } 
   // Never send real mail from tests, whatever backend/.env says (dotenv does not override variables that are set).
   process.env.SMTP_HOST = '';
   process.env.PUBLIC_ORIGIN = '';
+  // §34: load shedding would trip on CPU contention of the parallel suite (also for NODE_ENV=production suites);
+  // tests of the shedder opt in with env { SHED_DISABLED: '0', SHED_ENABLED: '1' }.
+  process.env.SHED_DISABLED = '1';
+  // §34: no access-log noise in test output (tests that inspect logs use logger.setSink + setLevel).
+  if (!('LOG_LEVEL' in env)) process.env.LOG_LEVEL = 'silent';
   // v5 tests: extra env (e.g. SMTP_HOST of a mock server, NODE_ENV=production) applied before the app is imported.
   Object.assign(process.env, env);
   if (beforeBoot) beforeBoot(process.env.DB_PATH);

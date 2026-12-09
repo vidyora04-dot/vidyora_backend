@@ -32,6 +32,12 @@ export const FILE_TYPES = {
 /** Inline-viewable in the browser; everything else is always sent as an attachment. */
 export const INLINE_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'video/mp4', 'text/plain']);
 
+/** Display name of an upload: last path segment only, no control characters, ≤ 255 chars (never used on disk). */
+export function safeFileName(name, fallback = 'file') {
+  const base = String(name || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return (base && base !== '.' && base !== '..' ? base : fallback).slice(0, 255);
+}
+
 export const extOf = (filename) => path.extname(String(filename || '')).slice(1).toLowerCase();
 
 export const uploadsRoot = () => config.uploadsDir;
@@ -69,6 +75,7 @@ const storage = multer.diskStorage({
 const multerSingle = multer({
   storage,
   limits: { fileSize: MAX_UPLOAD_BYTES, files: 1, fields: 20, fieldSize: 64 * 1024 },
+  defParamCharset: 'utf8', // non-ASCII (e.g. Hindi) file names arrive intact
   fileFilter: (req, file, cb) => {
     const ext = extOf(file.originalname);
     const t = FILE_TYPES[ext];

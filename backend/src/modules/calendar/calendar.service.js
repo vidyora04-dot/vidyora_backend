@@ -6,7 +6,9 @@ const PAST_DAYS = 30;
 const FUTURE_DAYS = 120;
 
 /** Escape TEXT values (RFC 5545 §3.3.11). */
-export const icsEscape = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+// A bare CR (or other line terminator) must be escaped too, or a title could inject new iCalendar properties.
+export const icsEscape = (s) => String(s ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,')
+  .replace(/\r\n|[\r\n\u2028\u2029]/g, '\\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
 
 /** Fold content lines longer than 75 octets (continuation lines start with one space). */
 export function foldLine(line) {

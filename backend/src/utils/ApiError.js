@@ -8,6 +8,7 @@ const STATUS = {
   RATE_LIMITED: 429,
   AI_DISABLED: 503,
   SERVICE_UNAVAILABLE: 503,
+  OVERLOADED: 503, // §34 load shedding (with Retry-After)
   INTERNAL_ERROR: 500,
 };
 

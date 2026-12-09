@@ -2,7 +2,8 @@
 // at a local mock (GOOGLE_OAUTH_AUTH_URL, GOOGLE_OAUTH_TOKEN_URL, GOOGLE_OAUTH_REVOKE_URL, YOUTUBE_API_BASE,
 // YOUTUBE_UPLOAD_BASE). Error messages never include tokens, codes or secrets.
 import fs from 'node:fs';
-import { Readable } from 'node:stream';
+import { breaker } from '../../utils/circuitBreaker.js';
+import { Readable, Transform } from 'node:stream';
 
 export const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly'];
 
@@ -37,12 +38,27 @@ async function readError(res) {
   return new GoogleError(String(msg).slice(0, 300), { status: res.status, code, retryable: res.status >= 500 || res.status === 429 });
 }
 
-async function call(url, init = {}, timeout = TIMEOUT_MS) {
+// §34: after GOOGLE_CIRCUIT_FAILURES (default 5) consecutive network errors/timeouts/5xx, calls fail fast for 30 s.
+const googleCircuit = breaker('google', { failureThreshold: Number(process.env.GOOGLE_CIRCUIT_FAILURES) || 5, resetMs: 30_000 });
+
+/** No upload progress (bytes taken by the socket, or the final response) for this long → abort and resume. */
+export const stallMs = () => Number(process.env.YOUTUBE_STALL_MS) || 120_000;
+
+async function call(url, init = {}, timeout = TIMEOUT_MS, extraSignal = null) {
+  const ticket = googleCircuit.allow();
+  if (!ticket) throw new GoogleError('Google is temporarily unavailable (circuit open). Please try again shortly.', { retryable: true });
+  let res;
+  const signal = extraSignal ? AbortSignal.any([AbortSignal.timeout(timeout), extraSignal]) : AbortSignal.timeout(timeout);
   try {
-    return await fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
+    res = await fetch(url, { ...init, redirect: 'manual', signal });
   } catch (err) {
+    googleCircuit.failure(err, ticket);
+    if (extraSignal?.aborted) throw new GoogleError('Upload stalled (no progress); resuming', { retryable: true, code: 'stalled' });
     throw new GoogleError(`Could not reach Google (${err.name === 'TimeoutError' ? 'timeout' : 'network error'})`, { retryable: true });
   }
+  if (res.status >= 500) googleCircuit.failure(new Error(`HTTP ${res.status}`), ticket);
+  else googleCircuit.success(ticket);
+  return res;
 }
 
 export function authorizationUrl({ clientId, redirectUri, state, codeChallenge }) {
@@ -137,11 +153,28 @@ export async function queryUploadStatus(accessToken, sessionUri, size) {
 /** Send bytes [offset, size) of a file to the session URI. Returns {done:true, video} or {done:false} on 308. */
 export async function sendUploadBytes(accessToken, sessionUri, { path, size, mime, offset }) {
   const len = size - offset;
-  const body = Readable.toWeb(fs.createReadStream(path, { start: offset, end: size - 1 }));
+  // Idle watchdog: every chunk pulled by the HTTP client re-arms it; a stalled connection (no bytes taken, or no
+  // response after the last byte) is aborted after stallMs() so the job resumes instead of holding the queue for hours.
+  const stall = new AbortController();
+  let timer = null;
+  const arm = () => { clearTimeout(timer); timer = setTimeout(() => stall.abort(), stallMs()); };
+  const file = fs.createReadStream(path, { start: offset, end: size - 1 });
+  const progress = new Transform({ transform(chunk, enc, cb) { arm(); cb(null, chunk); } });
+  file.on('error', (e) => progress.destroy(e));
+  file.pipe(progress);
+  const body = Readable.toWeb(progress);
   const headers = { authorization: `Bearer ${accessToken}`, 'content-type': mime, 'content-length': String(len) };
   if (offset > 0) headers['content-range'] = `bytes ${offset}-${size - 1}/${size}`;
-  const res = await call(sessionUri, { method: 'PUT', headers, body, duplex: 'half' }, 6 * 60 * 60 * 1000);
-  if (res.status === 200 || res.status === 201) return { done: true, video: await res.json() };
-  if (res.status === 308) return { done: false };
-  throw await readError(res);
+  arm();
+  try {
+    const res = await call(sessionUri, { method: 'PUT', headers, body, duplex: 'half' }, 6 * 60 * 60 * 1000, stall.signal);
+    clearTimeout(timer);
+    if (res.status === 200 || res.status === 201) return { done: true, video: await res.json() };
+    if (res.status === 308) return { done: false };
+    throw await readError(res);
+  } finally {
+    clearTimeout(timer);
+    file.destroy();
+    progress.destroy();
+  }
 }

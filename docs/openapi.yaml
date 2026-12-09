@@ -1,0 +1,6768 @@
+# VIDYORA API — OpenAPI 3.1. Paths are relative to the server url /api/v1.
+# Must stay in sync with the mounted Express routes (see backend/src/utils/routeInventory.js).
+openapi: "3.1.0"
+info:
+  title: VIDYORA API
+  version: "1.0.0"
+  description: |-
+    REST API of the VIDYORA coaching platform (Node 22, Express 5, SQLite). All paths are relative to `/api/v1`.
+
+    ## Envelope
+    - Success: `{"success": true, "data": ..., "meta"?: {"page", "limit", "total"}}`.
+    - Error: `{"success": false, "error": {"code", "message", "details"?, "request_id"}}`; `request_id` echoes the `X-Request-Id` response header.
+    - Error codes: VALIDATION_ERROR 400, UNAUTHENTICATED 401, FORBIDDEN 403, NOT_FOUND 404, CONFLICT 409, BATCH_FULL 409, RATE_LIMITED 429, INTERNAL_ERROR 500, SERVICE_UNAVAILABLE / AI_DISABLED 503, OVERLOADED 503 (load shedding; sent with `Retry-After`).
+    - List endpoints accept `?page=1&limit=20&search=` (limit max 100). Dates are ISO-8601 UTC strings; ids are integers; JSON fields are snake_case.
+
+    ## Authentication
+    Log in with `POST /auth/login`; the server sets the httpOnly JWT cookie `vid_token` (SameSite=Lax, Secure in production, 8h). Permissions are reloaded on every request. Operations with `security: []` are public. `x-permission` lists the RBAC permission key(s) the route requires (`x-permission-mode: all|any` when several); super_admin has every permission. Many routes also apply per-record scope checks in the service (403/404).
+
+    ## CSRF
+    Every state-changing request (anything but GET/HEAD/OPTIONS) that carries the session cookie must send an `Origin` (or `Referer`) header equal to the server origin or one of `ALLOWED_ORIGINS`; otherwise 403 FORBIDDEN with a message starting `CSRF_REJECTED`. The check runs before any route (including multipart uploads).
+
+    ## Live classroom WebSocket (not an Express route)
+    `GET ws(s)://<host>/api/v1/live/ws?class_id=<id>` (WebSocket upgrade, `ws` package). Authenticated with the `vid_token` cookie; Origin must be the server origin (or ALLOWED_ORIGINS / PUBLIC_ORIGIN).
+    - HTTP refusals before the handshake: 403 bad/missing Origin, 401 no/invalid session or suspended account, 400 bad `class_id`.
+    - Room refusals after the handshake send `{type:"error", code, message, fatal:true}` then close: 4403 FORBIDDEN/KICKED, 4404 class not found, 4409 CONFLICT (outside window, cancelled, ended), 4423 ROOM_LOCKED, 4008 ROOM_FULL, 4001 REPLACED, 4000 CLASS_ENDED, 4429 flooding, 1009 frame > 64 KB.
+    - JSON messages (<= 64 KB, rate-limited per socket): server -> client `welcome{self, peers[], room_state, ice_servers, chat_history, wb_history}`, `peer_joined`, `peer_left`; client <-> server `ping`/`pong`, `signal{to, data}`, `chat{text <= 1000}`, `hand{raised}`, `media_state{audio, video, screen}`, `wb{op}`; host/observer only: `wb_allow`, `mute{user_id}`, `mute_all`, `kick{user_id}`, `lock{locked}`, `start_class`, `end_class`, `recording{state}`.
+    - Client config (ICE servers, ws path, limits) comes from `GET /live/config`.
+servers:
+  - url: /api/v1
+security:
+  - cookieAuth: []
+tags:
+  - name: health
+  - name: calendar
+  - name: profiles
+  - name: assignments
+  - name: exports
+  - name: ai
+  - name: auth
+  - name: users
+  - name: roles
+  - name: catalog
+  - name: batches
+  - name: classes
+  - name: materials
+  - name: doubts
+  - name: enquiries
+  - name: dashboard
+  - name: student
+  - name: audit
+  - name: attendance
+  - name: tests
+  - name: notifications
+  - name: reports
+  - name: settings
+  - name: live
+  - name: recordings
+  - name: youtube
+  - name: email
+paths:
+  /health:
+    get:
+      tags:
+        - health
+      summary: "Liveness + DB check"
+      operationId: getHealth
+      security: []
+      responses:
+        "200":
+          description: Healthy. Body carries the health fields both top-level and in data.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Health"
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      data:
+                        "$ref": "#/components/schemas/Health"
+        "503":
+          description: "Database unreachable (status degraded)."
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - "$ref": "#/components/schemas/Health"
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      data:
+                        "$ref": "#/components/schemas/Health"
+  /health/ready:
+    get:
+      tags:
+        - health
+      summary: "Readiness probe (db, migrations, uploads)"
+      operationId: getReadiness
+      security: []
+      responses:
+        "200":
+          description: "Ready: {status:'ready', checks:{db, migrations, uploads}}."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Readiness"
+        "503":
+          description: "Not ready: {status:'not_ready', checks}."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Readiness"
+  /openapi.yaml:
+    get:
+      tags:
+        - health
+      summary: This OpenAPI document
+      operationId: getOpenApiDocument
+      description: "Served only when NODE_ENV != production or DOCS_PUBLIC=1 (otherwise 404)."
+      security: []
+      responses:
+        "200":
+          description: This document.
+          content:
+            text/yaml:
+              schema:
+                type: string
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/calendar.ics:
+    get:
+      tags:
+        - calendar
+      summary: iCalendar feed of my classes
+      operationId: getStudentCalendarIcs
+      x-permission: student.self
+      responses:
+        "200":
+          description: "iCalendar file (attachment)."
+          content:
+            text/calendar:
+              schema:
+                type: string
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /classes/calendar.ics:
+    get:
+      tags:
+        - calendar
+      summary: iCalendar feed of classes in my scope
+      operationId: getStaffCalendarIcs
+      x-permission: classes.read
+      responses:
+        "200":
+          description: "iCalendar file (attachment)."
+          content:
+            text/calendar:
+              schema:
+                type: string
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/teachers:
+    get:
+      tags:
+        - profiles
+      summary: "Public teacher profiles (website)"
+      operationId: listPublicTeachers
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/avatars/{userId}":
+    get:
+      tags:
+        - profiles
+      summary: User avatar image
+      operationId: getAvatar
+      description: "Signed-in viewer is optional; visibility of the avatar is decided by the service."
+      security:
+        - {}
+        - cookieAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: File content.
+          content:
+            "image/*":
+              schema:
+                type: string
+                contentMediaType: "image/*"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/me/avatar:
+    put:
+      tags:
+        - profiles
+      summary: Upload / replace my avatar
+      operationId: putMyAvatar
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/AvatarForm"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - profiles
+      summary: Remove my avatar
+      operationId: deleteMyAvatar
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/me/teacher-profile:
+    get:
+      tags:
+        - profiles
+      summary: Get my teacher profile
+      operationId: getMyTeacherProfile
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - profiles
+      summary: Update my teacher profile
+      operationId: putMyTeacherProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/TeacherProfile"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/users/{id}/teacher-profile":
+    put:
+      tags:
+        - profiles
+      summary: "Update a user's teacher profile (admin)"
+      operationId: putUserTeacherProfile
+      x-permission: users.update
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AdminTeacherProfile"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/me/export:
+    get:
+      tags:
+        - profiles
+      summary: "Export all my personal data (JSON)"
+      operationId: exportMyData
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /assignments:
+    get:
+      tags:
+        - assignments
+      summary: List assignments
+      operationId: listAssignments
+      x-permission: assignments.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - draft
+              - published
+              - closed
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - assignments
+      summary: "Create an assignment (optional attachment)"
+      operationId: createAssignment
+      x-permission: assignments.manage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/AssignmentCreateForm"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/assignments/{id}":
+    get:
+      tags:
+        - assignments
+      summary: Get an assignment
+      operationId: getAssignment
+      x-permission: assignments.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - assignments
+      summary: Update an assignment
+      operationId: updateAssignment
+      x-permission: assignments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/AssignmentUpdateForm"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - assignments
+      summary: Delete an assignment
+      operationId: deleteAssignment
+      x-permission: assignments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/assignments/{id}/publish":
+    post:
+      tags:
+        - assignments
+      summary: Publish an assignment
+      operationId: publishAssignment
+      x-permission: assignments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/assignments/{id}/close":
+    post:
+      tags:
+        - assignments
+      summary: Close an assignment
+      operationId: closeAssignment
+      x-permission: assignments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/assignments/{id}/submissions":
+    get:
+      tags:
+        - assignments
+      summary: List submissions for an assignment
+      operationId: listAssignmentSubmissions
+      x-permission: assignments.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/submissions/{id}/grade":
+    post:
+      tags:
+        - assignments
+      summary: Grade a submission
+      operationId: gradeSubmission
+      x-permission: assignments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Grade"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/assignments/{id}/attachment":
+    get:
+      tags:
+        - assignments
+      summary: Download the assignment attachment
+      operationId: getAssignmentAttachment
+      description: "Owner student or staff in scope (checked in the service)."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/submissions/{id}/file":
+    get:
+      tags:
+        - assignments
+      summary: Download a submission file
+      operationId: getSubmissionFile
+      description: "Owner student or staff in scope (checked in the service)."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/assignments:
+    get:
+      tags:
+        - assignments
+      summary: "My assignments (student)"
+      operationId: listMyAssignments
+      x-permission: assignments.submit
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/assignments/{id}":
+    get:
+      tags:
+        - assignments
+      summary: "My assignment detail (student)"
+      operationId: getMyAssignment
+      x-permission: assignments.submit
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/assignments/{id}/submit":
+    post:
+      tags:
+        - assignments
+      summary: "Submit an assignment (text and/or file)"
+      operationId: submitAssignment
+      x-permission: assignments.submit
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/SubmissionForm"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/users.csv:
+    get:
+      tags:
+        - exports
+      summary: Export users as CSV
+      operationId: exportUsersCsv
+      x-permission: reports.export
+      parameters:
+        - name: role
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - super_admin
+              - admin
+              - teacher
+              - student
+      responses:
+        "200":
+          description: "CSV file (attachment)."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/enquiries.csv:
+    get:
+      tags:
+        - exports
+      summary: Export enquiries as CSV
+      operationId: exportEnquiriesCsv
+      x-permission: reports.export
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - new
+              - contacted
+              - converted
+              - closed
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - demo
+              - contact
+              - free_session
+      responses:
+        "200":
+          description: "CSV file (attachment)."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/attendance.csv:
+    get:
+      tags:
+        - exports
+      summary: Export attendance as CSV
+      operationId: exportAttendanceCsv
+      x-permission:
+        - reports.export
+        - attendance.manage
+      x-permission-mode: any
+      parameters:
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "CSV file (attachment)."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/test-results.csv:
+    get:
+      tags:
+        - exports
+      summary: Export test results as CSV
+      operationId: exportTestResultsCsv
+      x-permission:
+        - reports.export
+        - tests.read
+      x-permission-mode: any
+      parameters:
+        - name: test_id
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "CSV file (attachment)."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /exports/assignment-grades.csv:
+    get:
+      tags:
+        - exports
+      summary: Export assignment grades as CSV
+      operationId: exportAssignmentGradesCsv
+      x-permission:
+        - reports.export
+        - assignments.read
+      x-permission-mode: any
+      parameters:
+        - name: assignment_id
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: "CSV file (attachment)."
+          content:
+            text/csv:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /ai/status:
+    get:
+      tags:
+        - ai
+      summary: AI tutor availability and my remaining quota
+      operationId: getAiStatus
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /ai/conversations:
+    get:
+      tags:
+        - ai
+      summary: List my AI conversations
+      operationId: listAiConversations
+      x-permission: ai.use
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+    post:
+      tags:
+        - ai
+      summary: Start an AI conversation
+      operationId: createAiConversation
+      x-permission: ai.use
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateConversation"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+  "/ai/conversations/{id}":
+    get:
+      tags:
+        - ai
+      summary: Get an AI conversation with messages
+      operationId: getAiConversation
+      x-permission: ai.use
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+    delete:
+      tags:
+        - ai
+      summary: Delete an AI conversation
+      operationId: deleteAiConversation
+      x-permission: ai.use
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+  "/ai/conversations/{id}/messages":
+    post:
+      tags:
+        - ai
+      summary: Send a message and get the AI reply
+      operationId: sendAiMessage
+      description: "Rate-limited (aiLimiter) and subject to the daily quota (429 RATE_LIMITED when exhausted). 503 AI_DISABLED / SERVICE_UNAVAILABLE when the provider is off or failing."
+      x-permission: ai.use
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AiMessage"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+  "/ai/conversations/{id}/escalate":
+    post:
+      tags:
+        - ai
+      summary: Escalate an AI conversation to a teacher doubt
+      operationId: escalateAiConversation
+      x-permission:
+        - ai.use
+        - doubts.ask
+      x-permission-mode: all
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Escalate"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/ServiceUnavailable"
+  /ai/usage:
+    get:
+      tags:
+        - ai
+      summary: AI usage statistics
+      operationId: getAiUsage
+      x-permission: ai.manage
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /ai/settings:
+    get:
+      tags:
+        - ai
+      summary: Get AI settings
+      operationId: getAiSettings
+      x-permission: ai.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - ai
+      summary: Update AI settings
+      operationId: updateAiSettings
+      x-permission: ai.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AiSettings"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/register:
+    post:
+      tags:
+        - auth
+      summary: "Register a student account (sets vid_token cookie)"
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Register"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/login:
+    post:
+      tags:
+        - auth
+      summary: "Log in (sets vid_token cookie)"
+      operationId: login
+      description: "Rate-limited: 10 attempts / 15 min per IP. Returns the user with role and permissions."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Login"
+      responses:
+        "200":
+          description: "OK; sets the vid_token cookie."
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+              description: "vid_token=<JWT>; HttpOnly; SameSite=Lax; Secure in production; 8h expiry."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/logout:
+    post:
+      tags:
+        - auth
+      summary: "Log out (clears the cookie)"
+      operationId: logout
+      description: Works even with an expired/invalid cookie.
+      security:
+        - {}
+        - cookieAuth: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/forgot-password:
+    post:
+      tags:
+        - auth
+      summary: Request a password reset email
+      operationId: forgotPassword
+      description: "Always succeeds (no account enumeration)."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ForgotPassword"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/reset-password:
+    post:
+      tags:
+        - auth
+      summary: Reset password with an emailed token
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ResetPassword"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/me:
+    get:
+      tags:
+        - auth
+      summary: Current user with role and permissions
+      operationId: getMe
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - auth
+      summary: Update my profile
+      operationId: updateMe
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateMe"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /auth/change-password:
+    post:
+      tags:
+        - auth
+      summary: Change my password
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ChangePassword"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /users:
+    get:
+      tags:
+        - users
+      summary: List users
+      operationId: listUsers
+      x-permission: users.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: role
+          in: query
+          required: false
+          description: "Role key, e.g. student."
+          schema:
+            type: string
+            maxLength: 50
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - active
+              - suspended
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - users
+      summary: Create a user
+      operationId: createUser
+      x-permission: users.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateUser"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/users/{id}":
+    get:
+      tags:
+        - users
+      summary: Get a user
+      operationId: getUser
+      x-permission: users.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - users
+      summary: Update a user
+      operationId: updateUser
+      x-permission: users.update
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateUser"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - users
+      summary: Delete a user
+      operationId: deleteUser
+      x-permission: users.delete
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/users/{id}/reset-password":
+    post:
+      tags:
+        - users
+      summary: "Set a user's password (admin)"
+      operationId: adminResetPassword
+      x-permission: users.update
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AdminResetPassword"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/users/{id}/progress":
+    get:
+      tags:
+        - users
+      summary: "A student's progress report"
+      operationId: getUserProgress
+      x-permission: users.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/users/{id}/anonymize":
+    post:
+      tags:
+        - users
+      summary: "Anonymize a user (GDPR-style erasure)"
+      operationId: anonymizeUser
+      x-permission: users.delete
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /roles:
+    get:
+      tags:
+        - roles
+      summary: List roles with permissions
+      operationId: listRoles
+      x-permission: roles.read
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /permissions:
+    get:
+      tags:
+        - roles
+      summary: List all permission keys
+      operationId: listPermissions
+      x-permission: roles.read
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/roles/{id}/permissions":
+    put:
+      tags:
+        - roles
+      summary: "Replace a role's permissions"
+      operationId: setRolePermissions
+      x-permission: roles.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdatePermissions"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/categories:
+    get:
+      tags:
+        - catalog
+      summary: Public course categories
+      operationId: listPublicCategories
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/courses:
+    get:
+      tags:
+        - catalog
+      summary: Public active courses
+      operationId: listPublicCourses
+      security: []
+      parameters:
+        - name: category
+          in: query
+          required: false
+          description: Category slug.
+          schema:
+            type: string
+            maxLength: 50
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/public/courses/{slug}":
+    get:
+      tags:
+        - catalog
+      summary: Public course detail by slug
+      operationId: getPublicCourse
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /categories:
+    get:
+      tags:
+        - catalog
+      summary: List categories
+      operationId: listCategories
+      x-permission: courses.read
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /courses:
+    get:
+      tags:
+        - catalog
+      summary: List courses
+      operationId: listCourses
+      x-permission: courses.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: category_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 50
+        - name: is_active
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - catalog
+      summary: Create a course
+      operationId: createCourse
+      x-permission: courses.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateCourse"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}":
+    get:
+      tags:
+        - catalog
+      summary: Get a course with subjects
+      operationId: getCourse
+      x-permission: courses.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - catalog
+      summary: Update a course
+      operationId: updateCourse
+      x-permission: courses.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateCourse"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - catalog
+      summary: Delete a course
+      operationId: deleteCourse
+      x-permission: courses.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/subjects":
+    post:
+      tags:
+        - catalog
+      summary: Add a subject to a course
+      operationId: addSubject
+      x-permission: courses.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Subject"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/subjects/{id}":
+    delete:
+      tags:
+        - catalog
+      summary: Delete a subject
+      operationId: deleteSubject
+      x-permission: courses.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /batches:
+    get:
+      tags:
+        - batches
+      summary: List batches
+      operationId: listBatches
+      x-permission: batches.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: teacher_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - planned
+              - active
+              - completed
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - batches
+      summary: Create a batch
+      operationId: createBatch
+      x-permission: batches.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateBatch"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/batches/{id}":
+    get:
+      tags:
+        - batches
+      summary: Get a batch with enrolments
+      operationId: getBatch
+      x-permission: batches.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - batches
+      summary: Update a batch
+      operationId: updateBatch
+      x-permission: batches.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateBatch"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - batches
+      summary: Delete a batch
+      operationId: deleteBatch
+      description: "409 when the batch has enrolments, attendance, test attempts or submissions (mark it completed instead)."
+      x-permission: batches.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/batches/{id}/enrollments":
+    post:
+      tags:
+        - batches
+      summary: Enrol a student in a batch
+      operationId: enrollStudent
+      description: "409 BATCH_FULL when the batch has reached max_students; 409 CONFLICT when already enrolled."
+      x-permission: enrollments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Enroll"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/enrollments/{id}":
+    delete:
+      tags:
+        - batches
+      summary: Remove an enrolment
+      operationId: unenrollStudent
+      x-permission: enrollments.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/free-sessions:
+    get:
+      tags:
+        - classes
+      summary: "Upcoming free sessions (website)"
+      operationId: listPublicFreeSessions
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /classes:
+    get:
+      tags:
+        - classes
+      summary: List classes
+      operationId: listClasses
+      x-permission: classes.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - scheduled
+              - live
+              - completed
+              - cancelled
+        - name: sort
+          in: query
+          required: false
+          description: Order by starts_at (default asc).
+          schema:
+            type: string
+            enum:
+              - asc
+              - desc
+            default: asc
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - classes
+      summary: Schedule a class
+      operationId: createClass
+      x-permission: classes.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateClass"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}":
+    patch:
+      tags:
+        - classes
+      summary: Update a class
+      operationId: updateClass
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateClass"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - classes
+      summary: Delete a class
+      operationId: deleteClass
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/start":
+    post:
+      tags:
+        - classes
+      summary: Mark a class live
+      operationId: startClass
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/end":
+    post:
+      tags:
+        - classes
+      summary: Mark a class completed
+      operationId: endClass
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /materials:
+    get:
+      tags:
+        - materials
+      summary: List study materials
+      operationId: listMaterials
+      x-permission: materials.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: subject_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pdf
+              - ppt
+              - worksheet
+              - assignment
+              - recording
+              - link
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - materials
+      summary: Create a link-type material
+      operationId: createMaterial
+      x-permission: materials.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateMaterial"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /materials/upload:
+    post:
+      tags:
+        - materials
+      summary: Upload a material file
+      operationId: uploadMaterial
+      x-permission: materials.manage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/MaterialUploadForm"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/materials/{id}/file":
+    get:
+      tags:
+        - materials
+      summary: Download / view a material file
+      operationId: getMaterialFile
+      description: "Access checked in the service (staff in scope or enrolled student)."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: download
+          in: query
+          required: false
+          description: "true -> Content-Disposition: attachment."
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/materials/{id}":
+    delete:
+      tags:
+        - materials
+      summary: Delete a material
+      operationId: deleteMaterial
+      x-permission: materials.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /doubts:
+    get:
+      tags:
+        - doubts
+      summary: List student doubts
+      operationId: listDoubts
+      x-permission: doubts.answer
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - open
+              - answered
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/doubts/{id}/answer":
+    post:
+      tags:
+        - doubts
+      summary: "Answer a doubt (optional attachment)"
+      operationId: answerDoubt
+      x-permission: doubts.answer
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/DoubtAnswerForm"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/doubts/{id}/attachment":
+    get:
+      tags:
+        - doubts
+      summary: "Download the doubt's image"
+      operationId: getDoubtAttachment
+      description: Asking student or staff in scope.
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/doubts/{id}/answer-attachment":
+    get:
+      tags:
+        - doubts
+      summary: "Download the answer's attachment"
+      operationId: getDoubtAnswerAttachment
+      description: Asking student or staff in scope.
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: File content.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/enquiries:
+    post:
+      tags:
+        - enquiries
+      summary: Submit a website enquiry / demo / free-session request
+      operationId: createPublicEnquiry
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateEnquiry"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /enquiries:
+    get:
+      tags:
+        - enquiries
+      summary: List enquiries
+      operationId: listEnquiries
+      x-permission: enquiries.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - new
+              - contacted
+              - converted
+              - closed
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - demo
+              - contact
+              - free_session
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/enquiries/{id}":
+    get:
+      tags:
+        - enquiries
+      summary: Get one enquiry (free sessions include class_title / class_starts_at)
+      operationId: getEnquiry
+      x-permission: enquiries.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+    patch:
+      tags:
+        - enquiries
+      summary: Update enquiry status / notes
+      operationId: updateEnquiry
+      x-permission: enquiries.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateEnquiry"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/enquiries/{id}/convert":
+    post:
+      tags:
+        - enquiries
+      summary: Convert an enquiry into a student account
+      operationId: convertEnquiry
+      x-permission:
+        - enquiries.manage
+        - users.create
+      x-permission-mode: all
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ConvertEnquiry"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /dashboard/admin:
+    get:
+      tags:
+        - dashboard
+      summary: Admin dashboard stats
+      operationId: getAdminDashboard
+      x-permission: dashboard.admin
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /dashboard/teacher:
+    get:
+      tags:
+        - dashboard
+      summary: Teacher dashboard
+      operationId: getTeacherDashboard
+      x-permission: dashboard.teacher
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/dashboard:
+    get:
+      tags:
+        - student
+      summary: Student dashboard
+      operationId: getStudentDashboard
+      x-permission: student.self
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/courses:
+    get:
+      tags:
+        - student
+      summary: My enrolled courses
+      operationId: listMyCourses
+      x-permission: student.self
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/classes:
+    get:
+      tags:
+        - student
+      summary: My classes
+      operationId: listMyClasses
+      x-permission: student.self
+      parameters:
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - upcoming
+              - past
+            default: upcoming
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/materials:
+    get:
+      tags:
+        - student
+      summary: Materials for my courses
+      operationId: listMyMaterials
+      x-permission: student.self
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: subject_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - pdf
+              - ppt
+              - worksheet
+              - assignment
+              - recording
+              - link
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/doubts:
+    get:
+      tags:
+        - student
+      summary: My doubts
+      operationId: listMyDoubts
+      x-permission: student.self
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - student
+      summary: "Ask a doubt (optional image)"
+      operationId: askDoubt
+      x-permission:
+        - student.self
+        - doubts.ask
+      x-permission-mode: all
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/AskDoubtForm"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /audit-logs:
+    get:
+      tags:
+        - audit
+      summary: List audit log entries
+      operationId: listAuditLogs
+      x-permission: audit.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 60
+        - name: entity
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 40
+        - name: user_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/attendance":
+    get:
+      tags:
+        - attendance
+      summary: Attendance sheet for a class
+      operationId: getClassAttendance
+      x-permission: attendance.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - attendance
+      summary: Mark attendance for a class
+      operationId: setClassAttendance
+      x-permission: attendance.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SetAttendance"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/classes/{id}/join":
+    post:
+      tags:
+        - attendance
+      summary: "Join a class (records attendance, returns join_url)"
+      operationId: joinClass
+      description: Returns join_url and meeting_provider. 409 outside the join window.
+      x-permission: student.self
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/attendance:
+    get:
+      tags:
+        - attendance
+      summary: My attendance history
+      operationId: listMyAttendance
+      x-permission: student.self
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /tests:
+    get:
+      tags:
+        - tests
+      summary: List tests
+      operationId: listTests
+      x-permission: tests.read
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - draft
+              - published
+              - closed
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - tests
+      summary: Create a test
+      operationId: createTest
+      x-permission: tests.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateTest"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/tests/{id}":
+    get:
+      tags:
+        - tests
+      summary: Get a test with questions
+      operationId: getTest
+      x-permission: tests.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - tests
+      summary: Update a test
+      operationId: updateTest
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateTest"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - tests
+      summary: Delete a test
+      operationId: deleteTest
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/tests/{id}/questions":
+    post:
+      tags:
+        - tests
+      summary: Add a question to a test
+      operationId: addQuestion
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateQuestion"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/questions/{id}":
+    patch:
+      tags:
+        - tests
+      summary: Update a question
+      operationId: updateQuestion
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateQuestion"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - tests
+      summary: Delete a question
+      operationId: deleteQuestion
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/tests/{id}/publish":
+    post:
+      tags:
+        - tests
+      summary: Publish a test
+      operationId: publishTest
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/tests/{id}/close":
+    post:
+      tags:
+        - tests
+      summary: Close a test
+      operationId: closeTest
+      x-permission: tests.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/tests/{id}/results":
+    get:
+      tags:
+        - tests
+      summary: Results for a test
+      operationId: getTestResults
+      x-permission: tests.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/tests:
+    get:
+      tags:
+        - tests
+      summary: Tests available to me
+      operationId: listMyTests
+      x-permission: tests.take
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/tests/{id}/start":
+    post:
+      tags:
+        - tests
+      summary: "Start (or resume) a test attempt"
+      operationId: startTest
+      x-permission: tests.take
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/tests/{id}/answers":
+    put:
+      tags:
+        - tests
+      summary: Autosave answers
+      operationId: saveTestAnswers
+      x-permission: tests.take
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SaveAnswers"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/tests/{id}/submit":
+    post:
+      tags:
+        - tests
+      summary: Submit a test attempt
+      operationId: submitTest
+      x-permission: tests.take
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SubmitTest"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/tests/{id}/result":
+    get:
+      tags:
+        - tests
+      summary: My result for a test
+      operationId: getMyTestResult
+      x-permission: tests.take
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /notifications:
+    get:
+      tags:
+        - notifications
+      summary: My notifications
+      operationId: listNotifications
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: unread
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /notifications/read-all:
+    post:
+      tags:
+        - notifications
+      summary: Mark all my notifications read
+      operationId: markAllNotificationsRead
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /notifications/broadcast:
+    post:
+      tags:
+        - notifications
+      summary: Broadcast an announcement
+      operationId: broadcastNotification
+      x-permission: notifications.broadcast
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/Broadcast"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/notifications/{id}/read":
+    post:
+      tags:
+        - notifications
+      summary: Mark one notification read
+      operationId: markNotificationRead
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /reports/overview:
+    get:
+      tags:
+        - reports
+      summary: Reports overview
+      operationId: getReportsOverview
+      x-permission: reports.read
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/progress:
+    get:
+      tags:
+        - reports
+      summary: My progress report
+      operationId: getMyProgress
+      x-permission: student.self
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/batches/{id}/progress":
+    get:
+      tags:
+        - reports
+      summary: Progress report for a batch
+      operationId: getBatchProgress
+      x-permission: batches.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/settings:
+    get:
+      tags:
+        - settings
+      summary: Public site settings
+      operationId: getPublicSettings
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /settings:
+    get:
+      tags:
+        - settings
+      summary: All site settings
+      operationId: getSettings
+      x-permission: settings.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - settings
+      summary: Update site settings
+      operationId: updateSettings
+      x-permission: settings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateSettings"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /live/config:
+    get:
+      tags:
+        - live
+      summary: Live classroom client config
+      operationId: getLiveConfig
+      description: "Returns {meeting_provider, ice_servers, ws_path, max_message_bytes, chat_max_chars}. See the WebSocket section in info.description."
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/live/classes/{id}":
+    get:
+      tags:
+        - live
+      summary: Pre-join info for a live class
+      operationId: getLiveClassInfo
+      description: "403 for people outside the class; never returns a meeting link."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/chat":
+    get:
+      tags:
+        - live
+      summary: Persisted live-class chat messages
+      operationId: getClassChat
+      description: Staff in scope or enrolled student.
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: after_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/participation":
+    get:
+      tags:
+        - live
+      summary: "Live participation (join/leave times) for a class"
+      operationId: getClassParticipation
+      x-permission: attendance.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /settings/media:
+    get:
+      tags:
+        - live
+      summary: "Get media settings (provider, recording quota/retention)"
+      operationId: getMediaSettings
+      x-permission: settings.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - live
+      summary: Update media settings
+      operationId: updateMediaSettings
+      x-permission: settings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/MediaSettings"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /recordings:
+    get:
+      tags:
+        - recordings
+      summary: List recordings
+      operationId: listRecordings
+      x-permission:
+        - recordings.read
+        - recordings.manage
+      x-permission-mode: any
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: class_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - recording
+              - processing
+              - ready
+              - failed
+        - name: source
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - live_capture
+              - upload
+              - external
+        - name: visibility
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - enrolled
+              - staff
+              - public
+        - name: youtube_status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - queued
+              - uploading
+              - published
+              - failed
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    post:
+      tags:
+        - recordings
+      summary: Start an in-browser live capture
+      operationId: startRecordingCapture
+      x-permission: recordings.record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/StartCapture"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /recordings/storage:
+    get:
+      tags:
+        - recordings
+      summary: Recording storage usage vs quota
+      operationId: getRecordingStorage
+      x-permission:
+        - recordings.manage
+        - recordings.read
+      x-permission-mode: any
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /recordings/upload:
+    post:
+      tags:
+        - recordings
+      summary: Upload a recording file
+      operationId: uploadRecording
+      x-permission: recordings.manage
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              "$ref": "#/components/schemas/RecordingUploadForm"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /recordings/external:
+    post:
+      tags:
+        - recordings
+      summary: "Register an external (https) recording link"
+      operationId: createExternalRecording
+      x-permission: recordings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ExternalRecording"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/chunks/{index}":
+    put:
+      tags:
+        - recordings
+      summary: Append a capture chunk
+      operationId: putRecordingChunk
+      description: Raw MediaRecorder chunk bytes in the body. Chunks must arrive in order. Rate-limited to 60/min per user.
+      x-permission: recordings.record
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: index
+          in: path
+          required: true
+          description: Zero-based chunk index.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100000
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/complete":
+    post:
+      tags:
+        - recordings
+      summary: Finish a live capture
+      operationId: completeRecordingCapture
+      x-permission: recordings.record
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CompleteCapture"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/abort":
+    post:
+      tags:
+        - recordings
+      summary: Abort a live capture
+      operationId: abortRecordingCapture
+      description: "Owner of the capture or recordings.manage (checked in the service)."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}":
+    get:
+      tags:
+        - recordings
+      summary: Get a recording
+      operationId: getRecording
+      description: Access checked in the service.
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - recordings
+      summary: Update recording metadata
+      operationId: updateRecording
+      x-permission: recordings.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateRecording"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - recordings
+      summary: Delete a recording
+      operationId: deleteRecording
+      x-permission: recordings.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/stream":
+    get:
+      tags:
+        - recordings
+      summary: "Stream a recording (Range supported)"
+      operationId: streamRecording
+      description: "Range-capable (206). External recordings or not-ready recordings -> 409."
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: File content.
+          content:
+            "video/*":
+              schema:
+                type: string
+                contentMediaType: "video/*"
+        "206":
+          description: "Partial content (Range request)."
+          content:
+            "video/*":
+              schema:
+                type: string
+                contentMediaType: "video/*"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/views":
+    get:
+      tags:
+        - recordings
+      summary: Who watched a recording
+      operationId: getRecordingViews
+      x-permission:
+        - recordings.read
+        - recordings.manage
+      x-permission-mode: any
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /student/recordings:
+    get:
+      tags:
+        - recordings
+      summary: Recordings available to me
+      operationId: listMyRecordings
+      x-permission: student.self
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: course_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: subject_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /youtube/status:
+    get:
+      tags:
+        - youtube
+      summary: YouTube channel connection status
+      operationId: getYoutubeStatus
+      x-permission: youtube.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /youtube/config:
+    put:
+      tags:
+        - youtube
+      summary: Save OAuth client credentials
+      operationId: setYoutubeConfig
+      x-permission: youtube.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/YoutubeConfig"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /youtube/connect:
+    get:
+      tags:
+        - youtube
+      summary: Begin OAuth connection
+      operationId: connectYoutube
+      x-permission: youtube.manage
+      parameters:
+        - name: format
+          in: query
+          required: false
+          description: "json -> {url}; otherwise 302 to Google consent screen."
+          schema:
+            type: string
+            enum:
+              - json
+              - redirect
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "302":
+          description: "Redirect to the Google consent screen (format != json)."
+          headers:
+            Location:
+              schema:
+                type: string
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /youtube/callback:
+    get:
+      tags:
+        - youtube
+      summary: "OAuth callback (browser navigation)"
+      operationId: youtubeOAuthCallback
+      description: "Always answers with a 302 redirect to the portal page (problems included: login redirect when unauthenticated, ?error=... otherwise)."
+      x-permission: youtube.manage
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 2000
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "302":
+          description: "Redirect to the portal YouTube page (or login)."
+          headers:
+            Location:
+              schema:
+                type: string
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /youtube/disconnect:
+    post:
+      tags:
+        - youtube
+      summary: Disconnect the YouTube channel
+      operationId: disconnectYoutube
+      x-permission: youtube.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/recordings/{id}/youtube":
+    post:
+      tags:
+        - youtube
+      summary: Queue a recording for YouTube upload
+      operationId: publishRecordingToYoutube
+      x-permission: recordings.publish
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/YoutubePublish"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /public/videos:
+    get:
+      tags:
+        - youtube
+      summary: "Published YouTube videos (website)"
+      operationId: listPublicVideos
+      security: []
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /email/status:
+    get:
+      tags:
+        - email
+      summary: Email transport status
+      operationId: getEmailStatus
+      x-permission: settings.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /email/outbox:
+    get:
+      tags:
+        - email
+      summary: List outgoing email log
+      operationId: listEmailOutbox
+      x-permission: settings.manage
+      parameters:
+        - "$ref": "#/components/parameters/Page"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Search"
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - password_reset
+              - welcome
+              - enquiry_received
+              - password_changed
+              - test
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - queued
+              - sent
+              - failed
+              - outbox
+      responses:
+        "200":
+          description: Paginated list.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ListSuccess"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/email/outbox/{id}":
+    get:
+      tags:
+        - email
+      summary: Get one outbox entry
+      operationId: getEmailOutboxItem
+      x-permission: settings.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /email/test:
+    post:
+      tags:
+        - email
+      summary: Send a test email
+      operationId: sendTestEmail
+      x-permission: settings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/EmailTest"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: vid_token
+      description: "httpOnly HS256 JWT set by POST /auth/login (8h)."
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      description: Values above 100 are clamped to 100.
+      schema:
+        type: integer
+        minimum: 1
+        default: 20
+    Search:
+      name: search
+      in: query
+      schema:
+        type: string
+        maxLength: 100
+  headers:
+    XRequestId:
+      description: "Request correlation id (also in error.request_id)."
+      schema:
+        type: string
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+  responses:
+    Error:
+      description: Error envelope.
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    ValidationError:
+      description: "VALIDATION_ERROR: the request failed validation (see error.details)."
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    Unauthenticated:
+      description: "UNAUTHENTICATED: missing, invalid or expired session, or suspended account."
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    Forbidden:
+      description: "FORBIDDEN: missing permission, out of scope, or CSRF_REJECTED (bad/missing Origin)."
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    NotFound:
+      description: NOT_FOUND.
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    Conflict:
+      description: "CONFLICT (or BATCH_FULL): the request conflicts with the current state."
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    RateLimited:
+      description: RATE_LIMITED.
+      headers:
+        Retry-After:
+          "$ref": "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE / AI_DISABLED / OVERLOADED.
+      headers:
+        Retry-After:
+          "$ref": "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    Overloaded:
+      description: "OVERLOADED: the server is shedding load; retry after Retry-After seconds."
+      headers:
+        Retry-After:
+          "$ref": "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+    InternalError:
+      description: INTERNAL_ERROR.
+      content:
+        application/json:
+          schema:
+            "$ref": "#/components/schemas/ErrorBody"
+  schemas:
+    ErrorBody:
+      type: object
+      required:
+        - success
+        - error
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_ERROR
+                - UNAUTHENTICATED
+                - FORBIDDEN
+                - NOT_FOUND
+                - CONFLICT
+                - BATCH_FULL
+                - RATE_LIMITED
+                - INTERNAL_ERROR
+                - SERVICE_UNAVAILABLE
+                - AI_DISABLED
+                - OVERLOADED
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
+              description: "Present on VALIDATION_ERROR (per-field messages)."
+            request_id:
+              type: string
+              description: Echoes the X-Request-Id response header.
+    Success:
+      type: object
+      required:
+        - success
+        - data
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          description: "Endpoint-specific payload (object, array or null)."
+    ListMeta:
+      type: object
+      required:
+        - page
+        - limit
+        - total
+      properties:
+        page:
+          type: integer
+          minimum: 1
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+    ListSuccess:
+      type: object
+      required:
+        - success
+        - data
+        - meta
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: array
+          items:
+            type: object
+        meta:
+          "$ref": "#/components/schemas/ListMeta"
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        db:
+          type: string
+          enum:
+            - ok
+            - error
+        version:
+          type: string
+        time:
+          type: string
+          format: date-time
+    Readiness:
+      type: object
+      required:
+        - status
+        - checks
+      properties:
+        status:
+          type: string
+          enum:
+            - ready
+            - not_ready
+        checks:
+          type: object
+          properties:
+            db:
+              type: string
+            migrations:
+              type: string
+            uploads:
+              type: string
+    AnswersMap:
+      type: object
+      description: "Question id (as string) -> chosen option index, or null to clear."
+      propertyNames:
+        pattern: "^\\d+$"
+      additionalProperties:
+        type:
+          - integer
+          - "null"
+    Register:
+      type: object
+      required:
+        - name
+        - email
+        - phone
+        - password
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+        class_level:
+          type: string
+          minLength: 1
+          maxLength: 50
+        city:
+          type: string
+          minLength: 1
+          maxLength: 80
+      description: Always creates a student account.
+    Login:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          minLength: 1
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+    UpdateMe:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+        city:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 80
+        class_level:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 50
+        guardian_name:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 100
+        guardian_phone:
+          type:
+            - string
+            - "null"
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+    ChangePassword:
+      type: object
+      required:
+        - current_password
+        - new_password
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 128
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+    ForgotPassword:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    ResetPassword:
+      type: object
+      required:
+        - token
+        - new_password
+      properties:
+        token:
+          type: string
+          minLength: 10
+          maxLength: 200
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+    TeacherProfile:
+      type: object
+      properties:
+        headline:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 120
+        bio:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        qualification:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 200
+        experience_years:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          maximum: 60
+        subjects:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+      additionalProperties: false
+    AdminTeacherProfile:
+      type: object
+      properties:
+        headline:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 120
+        bio:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        qualification:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 200
+        experience_years:
+          type:
+            - integer
+            - "null"
+          minimum: 0
+          maximum: 60
+        subjects:
+          type: array
+          maxItems: 15
+          items:
+            type: string
+            minLength: 1
+            maxLength: 60
+        is_public:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        sort_order:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      additionalProperties: false
+    CreateUser:
+      type: object
+      required:
+        - name
+        - email
+        - phone
+        - password
+        - role
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+        role:
+          type: string
+          minLength: 1
+          maxLength: 50
+        class_level:
+          type: string
+          minLength: 1
+          maxLength: 50
+        city:
+          type: string
+          minLength: 1
+          maxLength: 80
+    UpdateUser:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+        role:
+          type: string
+          minLength: 1
+          maxLength: 50
+        status:
+          type: string
+          enum:
+            - active
+            - suspended
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    AdminResetPassword:
+      type: object
+      required:
+        - new_password
+      properties:
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+    UpdatePermissions:
+      type: object
+      required:
+        - permissions
+      properties:
+        permissions:
+          type: array
+          maxItems: 500
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
+    CreateCourse:
+      type: object
+      required:
+        - category_id
+        - title
+      properties:
+        category_id:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        slug:
+          type: string
+          maxLength: 80
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        short_description:
+          type: string
+          minLength: 1
+          maxLength: 300
+        description:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        level:
+          type: string
+          minLength: 1
+          maxLength: 80
+        fee:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          default: 0
+          description: Whole rupees.
+        is_active:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+          default: true
+    UpdateCourse:
+      type: object
+      properties:
+        category_id:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        slug:
+          type: string
+          maxLength: 80
+          pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        short_description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 300
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 5000
+        level:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 80
+        fee:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+        is_active:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    Subject:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+    CreateBatch:
+      type: object
+      required:
+        - course_id
+        - name
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        teacher_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        max_students:
+          type: integer
+          minimum: 1
+          maximum: 6
+          default: 6
+        start_date:
+          type:
+            - string
+            - "null"
+          format: date
+          description: "YYYY-MM-DD (a full ISO date-time is accepted and truncated)."
+        schedule_note:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 300
+        status:
+          type: string
+          enum:
+            - planned
+            - active
+            - completed
+          default: planned
+    UpdateBatch:
+      type: object
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        teacher_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        max_students:
+          type: integer
+          minimum: 1
+          maximum: 6
+        start_date:
+          type:
+            - string
+            - "null"
+          format: date
+          description: "YYYY-MM-DD (a full ISO date-time is accepted and truncated)."
+        schedule_note:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 300
+        status:
+          type: string
+          enum:
+            - planned
+            - active
+            - completed
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    Enroll:
+      type: object
+      required:
+        - student_id
+      properties:
+        student_id:
+          type: integer
+          minimum: 1
+    CreateClass:
+      type: object
+      required:
+        - batch_id
+        - title
+        - starts_at
+      properties:
+        batch_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        starts_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        duration_min:
+          type: integer
+          minimum: 15
+          maximum: 300
+          default: 60
+        meeting_url:
+          type:
+            - string
+            - "null"
+          maxLength: 2000
+          description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        is_free:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+          default: false
+    UpdateClass:
+      type: object
+      properties:
+        batch_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        starts_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        duration_min:
+          type: integer
+          minimum: 15
+          maximum: 300
+        meeting_url:
+          type:
+            - string
+            - "null"
+          maxLength: 2000
+          description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        recording_url:
+          type:
+            - string
+            - "null"
+          maxLength: 2000
+          description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        is_free:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        status:
+          type: string
+          enum:
+            - scheduled
+            - live
+            - completed
+            - cancelled
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    SetAttendance:
+      type: object
+      required:
+        - records
+      properties:
+        records:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Each student may appear only once.
+          items:
+            type: object
+            required:
+              - student_id
+              - status
+            properties:
+              student_id:
+                type: integer
+                minimum: 1
+              status:
+                type: string
+                enum:
+                  - present
+                  - late
+                  - absent
+    CreateMaterial:
+      type: object
+      required:
+        - course_id
+        - title
+        - type
+        - url
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        type:
+          type: string
+          enum:
+            - pdf
+            - ppt
+            - worksheet
+            - assignment
+            - recording
+            - link
+        url:
+          type: string
+          maxLength: 2000
+          description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 1000
+        is_downloadable:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+    Answer:
+      type: object
+      required:
+        - answer
+      properties:
+        answer:
+          type: string
+          minLength: 2
+          maxLength: 5000
+    CreateEnquiry:
+      type: object
+      required:
+        - name
+        - phone
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        course_interest:
+          type: string
+          minLength: 1
+          maxLength: 150
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        type:
+          type: string
+          enum:
+            - demo
+            - contact
+            - free_session
+          default: contact
+        class_id:
+          type: integer
+          minimum: 1
+    UpdateEnquiry:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - new
+            - contacted
+            - converted
+            - closed
+        notes:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+      description: Provide status and/or notes.
+    ConvertEnquiry:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: At least 8 characters with at least one letter and one number.
+        name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        phone:
+          type: string
+          pattern: "^\\+?[0-9][0-9\\s-]{6,18}[0-9]$"
+    CreateTest:
+      type: object
+      required:
+        - course_id
+        - title
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        type:
+          type: string
+          enum:
+            - chapter
+            - weekly
+            - monthly
+            - mock
+            - practice
+          default: chapter
+        instructions:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 3000
+        duration_min:
+          type: integer
+          minimum: 1
+          maximum: 600
+          default: 30
+        negative_marks:
+          type: number
+          minimum: 0
+          maximum: 100
+          default: 0
+        available_from:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        available_until:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        show_answers:
+          type: boolean
+          description: "Legacy: false -> never, true -> after_close."
+        answers_visibility:
+          type: string
+          enum:
+            - after_close
+            - immediately
+            - never
+    UpdateTest:
+      type: object
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        type:
+          type: string
+          enum:
+            - chapter
+            - weekly
+            - monthly
+            - mock
+            - practice
+        instructions:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 3000
+        duration_min:
+          type: integer
+          minimum: 1
+          maximum: 600
+        negative_marks:
+          type: number
+          minimum: 0
+          maximum: 100
+        available_from:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        available_until:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        show_answers:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        answers_visibility:
+          type: string
+          enum:
+            - after_close
+            - immediately
+            - never
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    CreateQuestion:
+      type: object
+      required:
+        - question
+        - options
+        - correct_index
+      properties:
+        question:
+          type: string
+          minLength: 3
+          maxLength: 3000
+        options:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 500
+        correct_index:
+          type: integer
+          minimum: 0
+        marks:
+          type: number
+          maximum: 100
+          exclusiveMinimum: 0
+          default: 4
+        explanation:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 3000
+        sort_order:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    UpdateQuestion:
+      type: object
+      properties:
+        question:
+          type: string
+          minLength: 3
+          maxLength: 3000
+        options:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: string
+            minLength: 1
+            maxLength: 500
+        correct_index:
+          type: integer
+          minimum: 0
+        marks:
+          type: number
+          maximum: 100
+          exclusiveMinimum: 0
+        explanation:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 3000
+        sort_order:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    SaveAnswers:
+      type: object
+      required:
+        - answers
+      properties:
+        answers:
+          "$ref": "#/components/schemas/AnswersMap"
+    SubmitTest:
+      type: object
+      properties:
+        answers:
+          "$ref": "#/components/schemas/AnswersMap"
+    Grade:
+      type: object
+      required:
+        - marks
+      properties:
+        marks:
+          type: number
+          minimum: 0
+        feedback:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 5000
+        status:
+          type: string
+          enum:
+            - graded
+            - returned
+          default: graded
+    Broadcast:
+      type: object
+      required:
+        - title
+        - audience
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        body:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        link:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+          pattern: "^/portal/[A-Za-z0-9/_\\-.?=&%#]*$"
+        audience:
+          type: string
+          enum:
+            - all_students
+            - all_teachers
+            - everyone
+            - batch
+        batch_id:
+          type: integer
+          minimum: 1
+          description: "Required when audience is \"batch\"."
+    UpdateSettings:
+      type: object
+      properties:
+        org_name:
+          type: string
+          minLength: 2
+          maxLength: 100
+        tagline:
+          type: string
+          maxLength: 150
+        contact_phone:
+          type: string
+          description: "Phone number or \"\"."
+        contact_email:
+          type: string
+          description: "Email or \"\"."
+        contact_address:
+          type: string
+          maxLength: 300
+        whatsapp:
+          type: string
+          description: "Phone number or \"\"."
+        youtube_url:
+          type: string
+          description: "http(s) URL or \"\"."
+        instagram_url:
+          type: string
+          description: "http(s) URL or \"\"."
+        support_hours:
+          type: string
+          maxLength: 100
+        reminder_minutes_before:
+          type: integer
+          minimum: 0
+          maximum: 1440
+          description: "0 turns reminders off."
+      additionalProperties: false
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    MediaSettings:
+      type: object
+      properties:
+        meeting_provider:
+          type: string
+          enum:
+            - vidyora_live
+            - jitsi
+        recording_quota_gb:
+          type: number
+          minimum: 1
+          maximum: 100000
+        recording_retention_days:
+          type: integer
+          minimum: 0
+          maximum: 3650
+      additionalProperties: false
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    CreateConversation:
+      type: object
+      properties:
+        course_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 1
+          maxLength: 100
+    AiMessage:
+      type: object
+      required:
+        - content
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 4000
+    Escalate:
+      type: object
+      properties:
+        message_id:
+          type: integer
+          minimum: 1
+    AiSettings:
+      type: object
+      properties:
+        ai_enabled:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        ai_daily_limit_student:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        ai_daily_limit_staff:
+          type: integer
+          minimum: 0
+          maximum: 1000
+      additionalProperties: false
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    StartCapture:
+      type: object
+      required:
+        - class_id
+        - consent_confirmed
+        - mime
+      properties:
+        class_id:
+          type: integer
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        consent_confirmed:
+          type: boolean
+          const: true
+        mime:
+          type: string
+          minLength: 3
+          maxLength: 100
+      additionalProperties: false
+    CompleteCapture:
+      type: object
+      properties:
+        duration_sec:
+          type: integer
+          minimum: 0
+          maximum: 86400
+      additionalProperties: false
+    ExternalRecording:
+      type: object
+      required:
+        - title
+        - url
+      properties:
+        class_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type: integer
+          minimum: 1
+        course_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        visibility:
+          type: string
+          enum:
+            - enrolled
+            - staff
+            - public
+        duration_sec:
+          type: integer
+          minimum: 0
+          maximum: 86400
+        recorded_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        consent_confirmed:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        url:
+          type: string
+          maxLength: 2000
+          pattern: "^https://[^\\s]+$"
+      additionalProperties: false
+    UpdateRecording:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        visibility:
+          type: string
+          enum:
+            - enrolled
+            - staff
+            - public
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        retention_until:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        youtube_url:
+          type:
+            - string
+            - "null"
+          maxLength: 500
+          pattern: "^https?://[^\\s]+$"
+      additionalProperties: false
+      description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
+    YoutubeConfig:
+      type: object
+      required:
+        - client_id
+      properties:
+        client_id:
+          type: string
+          minLength: 10
+          maxLength: 200
+          pattern: "^[A-Za-z0-9._-]+$"
+        client_secret:
+          type: string
+          minLength: 10
+          maxLength: 200
+      additionalProperties: false
+    YoutubePublish:
+      type: object
+      required:
+        - title
+        - privacy
+        - checklist
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 5000
+        privacy:
+          type: string
+          enum:
+            - private
+            - unlisted
+            - public
+        checklist:
+          type: object
+          required:
+            - teacher_consent
+            - no_student_personal_data
+            - not_paid_content
+          properties:
+            teacher_consent:
+              type: boolean
+              const: true
+            no_student_personal_data:
+              type: boolean
+              const: true
+            not_paid_content:
+              type: boolean
+              const: true
+      additionalProperties: false
+    EmailTest:
+      type: object
+      required:
+        - to
+      properties:
+        to:
+          type: string
+          format: email
+          maxLength: 254
+    AssignmentCreateForm:
+      type: object
+      required:
+        - course_id
+        - title
+        - due_at
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        instructions:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 5000
+        max_marks:
+          type: number
+          minimum: 0.5
+          maximum: 1000
+        due_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        allow_late:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        attachment:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Optional; pdf, doc, docx, ppt, pptx, xls, xlsx, txt, png, jpg, jpeg, webp; max 25 MB."
+    AssignmentUpdateForm:
+      type: object
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        instructions:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 5000
+        max_marks:
+          type: number
+          minimum: 0.5
+          maximum: 1000
+        due_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        allow_late:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        remove_attachment:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        attachment:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Optional replacement attachment; same types as create; max 25 MB."
+    SubmissionForm:
+      type: object
+      properties:
+        text_answer:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 20000
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Optional; pdf, doc, docx, png, jpg, jpeg, webp; max 25 MB."
+    AvatarForm:
+      type: object
+      required:
+        - avatar
+      properties:
+        avatar:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Required; png, jpg, jpeg, webp; max 2 MB."
+    DoubtAnswerForm:
+      type: object
+      required:
+        - answer
+      properties:
+        answer:
+          type: string
+          minLength: 2
+          maxLength: 5000
+        attachment:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Optional; png, jpg, jpeg, webp, pdf; max 10 MB."
+    AskDoubtForm:
+      type: object
+      required:
+        - course_id
+        - question
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        question:
+          type: string
+          minLength: 5
+          maxLength: 2000
+        image:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Optional; png, jpg, jpeg, webp; max 10 MB."
+    MaterialUploadForm:
+      type: object
+      required:
+        - course_id
+        - title
+        - file
+      properties:
+        course_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 1000
+        is_downloadable:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        type:
+          type: string
+          enum:
+            - pdf
+            - ppt
+            - worksheet
+            - assignment
+            - recording
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Required; extension, MIME type and magic bytes must agree."
+    RecordingUploadForm:
+      type: object
+      required:
+        - title
+        - file
+      properties:
+        class_id:
+          type: integer
+          minimum: 1
+        batch_id:
+          type: integer
+          minimum: 1
+        course_id:
+          type: integer
+          minimum: 1
+        subject_id:
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        title:
+          type: string
+          minLength: 3
+          maxLength: 150
+        description:
+          type:
+            - string
+            - "null"
+          minLength: 1
+          maxLength: 2000
+        visibility:
+          type: string
+          enum:
+            - enrolled
+            - staff
+            - public
+        duration_sec:
+          type: integer
+          minimum: 0
+          maximum: 86400
+        recorded_at:
+          type: string
+          format: date-time
+          description: "Any parseable date-time; normalised to ISO-8601 UTC."
+        consent_confirmed:
+          type: boolean
+          description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "Required video file (streamed to disk; size limit from server config, up to 2 GB)."

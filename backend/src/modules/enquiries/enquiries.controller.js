@@ -15,6 +15,8 @@ export function list(req, res) {
   return ok(res, rows, meta);
 }
 
+export const get = (req, res) => ok(res, service.getOne(req.valid.params.id));
+
 export function update(req, res) {
   const { enquiry, before } = service.update(req.valid.params.id, req.body);
   audit(req, 'enquiry.update', 'enquiry', enquiry.id, { from: before.status, to: enquiry.status, notes_changed: req.body.notes !== undefined });

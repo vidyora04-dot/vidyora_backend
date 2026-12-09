@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../../config/env.js';
 import * as service from './auth.service.js';
 import { ok, created } from '../../utils/response.js';
+import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
 import { clearAuthCookie } from '../../middleware/authenticate.js';
 import { sendWelcomeMail, sendPasswordResetMail, sendPasswordChangedMail } from '../email/email.service.js';
@@ -29,8 +30,8 @@ export function register(req, res) {
   return created(res, { ...user, user });
 }
 
-export function login(req, res) {
-  const user = service.login(req.body, (action, userId, meta) => audit(req, action, 'user', userId, meta, userId));
+export async function login(req, res) {
+  const user = await service.login(req.body, (action, userId, meta) => audit(req, action, 'user', userId, meta, userId));
   setAuthCookie(res, user);
   audit(req, 'login', 'user', user.id, null, user.id);
   return ok(res, { user });
@@ -50,7 +51,17 @@ export const me = (req, res) => ok(res, service.getUserView(req.user.id));
 export const updateMe = (req, res) => ok(res, service.updateMe(req.user.id, req.body));
 
 export function changePassword(req, res) {
-  service.changePassword(req.user.id, req.body); // ends every other session (token_version bump)
+  // QA §31: 5 wrong current passwords in 15 min → 429 for this account (stops brute force from a stolen session).
+  if (service.changePasswordThrottled(req.user.id)) {
+    audit(req, 'password.change.blocked', 'user', req.user.id);
+    throw new ApiError('RATE_LIMITED', 'Too many incorrect current passwords. Please try again in 15 minutes or use "Forgot password".');
+  }
+  try {
+    service.changePassword(req.user.id, req.body); // ends every other session (token_version bump)
+  } catch (err) {
+    if (err instanceof ApiError && err.details?.[0]?.field === 'current_password') audit(req, 'password.change.failed', 'user', req.user.id);
+    throw err;
+  }
   setAuthCookie(res, req.user); // …but keeps this one signed in
   audit(req, 'password.change', 'user', req.user.id);
   sendPasswordChangedMail(req, req.user.id);

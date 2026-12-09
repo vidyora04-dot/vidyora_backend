@@ -287,7 +287,7 @@ docker compose exec -T app bash /app/scripts/backup-db.sh    # backup first
 git pull
 git -C ../vidyora_frontend pull
 docker compose up -d --build                                  # database migrations run automatically at start
-docker compose ps && curl -s http://127.0.0.1:5000/api/v1/health
+docker compose ps && curl -s http://127.0.0.1:5000/api/v1/health/ready   # 200 {"status":"ready"} when DB, schema and uploads are OK
 docker image prune -f                                         # remove old images
 ```
 
@@ -296,9 +296,15 @@ If the nginx file changed in the update, copy it again (step 8). Read `backend/.
 ## 14. Logs and problems
 
 ```bash
-docker compose logs -f app          # app logs (no passwords, tokens or reset links are logged)
+docker compose logs -f app          # app logs: one JSON object per line (no passwords, tokens, cookies or reset links)
+docker compose logs app | grep '"request_id":"<id>"'   # everything about one request (id from the X-Request-Id header
+                                                       # or the "request_id" a user sees in an error message)
+curl -s http://127.0.0.1:5000/api/v1/health/ready       # readiness: db / migrations / uploads checks
 sudo tail -f /var/log/nginx/vidyora.access.log /var/log/nginx/error.log
 ```
+
+Log level: `LOG_LEVEL=debug|info|warn|error` in `backend/.env` (default `info`). The runbook for incidents, backups and
+restore drills, secret rotation and capacity limits is **docs/OPERATIONS.md**.
 
 | Problem | Fix |
 |---|---|
@@ -310,6 +316,57 @@ sudo tail -f /var/log/nginx/vidyora.access.log /var/log/nginx/error.log
 | Recording upload fails (413) | Use `deploy/nginx.conf` (it allows ~2 GB on `/api/v1/recordings/`). |
 | Mails not arriving | Portal → Email → status and outbox show the error. Check SMTP settings, SPF/DKIM at your provider. |
 | Backup: "Permission denied" | `sudo chown 1000:1000 backups` |
+
+## 14b. Scaling: several app instances on one host (§34)
+
+One instance is enough for most schools (see the measured numbers in docs/OPERATIONS.md). If CPU is the limit on a
+bigger VPS, run a primary and up to three workers that share the same database and uploads volume:
+
+1. In `backend/.env` add `RATE_LIMIT_INSTANCES=4` (each instance enforces ¼ of every rate-limit budget, so the total stays
+   the same). For an exact shared budget use `RATE_LIMIT_STORE=sqlite` instead (one DB write per limited request; slower
+   under heavy load). Account lockouts and other throttles are stored in the database and are always shared.
+2. `docker compose --profile scale up -d` → `app` (primary, 127.0.0.1:5000) + `app-w1..w3` (workers, 5001–5003).
+   Only the primary runs the scheduler (reminders, test auto-close, purges), recording maintenance and resumes
+   YouTube uploads (`INSTANCE_ROLE=primary|worker`).
+3. In `/etc/nginx/sites-available/vidyora` un-comment the worker `server` lines in **both** upstreams (`vidyora_app`
+   and `vidyora_live`), then `sudo nginx -t && sudo systemctl reload nginx`.
+   - `vidyora_app` balances API/static requests (`least_conn`).
+   - `vidyora_live` uses `hash $vidyora_live_key consistent` (the `class_id`): a live room exists in the memory of one
+     instance, so its WebSocket and `GET /api/v1/live/classes/:id` must always reach that instance.
+4. Rolling update: `docker compose up -d --no-deps app-w1` (then w2, w3, then app). On SIGTERM an instance reports
+   `not_ready`, closes live sockets with code 1001 (clients reconnect), drains requests and exits within ~10 s.
+
+Rules: all instances must run on the **same host** (SQLite WAL needs a local filesystem — never NFS/SMB). For several
+hosts, move to PostgreSQL + Redis first (docs/OPERATIONS.md "Capacity and when to move on").
+
+### Without Docker: systemd
+
+```ini
+# /etc/systemd/system/vidyora@.service   — start with: systemctl enable --now vidyora@5000 vidyora@5001
+[Unit]
+Description=VIDYORA app instance on port %i
+After=network.target
+
+[Service]
+User=vidyora
+WorkingDirectory=/opt/vidyora/backend
+EnvironmentFile=/opt/vidyora/backend/.env
+Environment=NODE_ENV=production PORT=%i INSTANCE_ID=%i
+# exactly one primary: override with `systemctl edit vidyora@5000` → Environment=INSTANCE_ROLE=primary
+Environment=INSTANCE_ROLE=worker
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=20
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/vidyora/backend/data /opt/vidyora/backend/uploads /opt/vidyora/backend/backups
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ## 15. Privacy and security checklist
 
