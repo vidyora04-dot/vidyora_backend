@@ -39,7 +39,7 @@ export default async function resilience(suite, ctx) {
   await suite.test('GET 503 OVERLOADED (Retry-After) is retried: page renders, one "High traffic" toast, no error state', async () => {
     const page = await ctx.session('student');
     const ic = await intercept(page, [{ match: api('GET', /^\/api\/v1\/student\/dashboard$/), times: 2 }]);
-    await ctx.goto(page, '/portal/student/index.html');
+    await ctx.goto(page, '/portal/student/');
     await waitText(page, '.toasts', 'High traffic — retrying', { timeout: 8000 });
     await page.waitForFunction(() => !document.querySelector('#main .skeleton') && !document.querySelector('#main [aria-busy="true"]'), { timeout: 15000 });
     eq(ic.hits(0), 2, 'two overloaded responses served');
@@ -56,7 +56,7 @@ export default async function resilience(suite, ctx) {
   await suite.test('GET that stays overloaded ends in a friendly error state with "Try again" (which then works)', async () => {
     const page = await ctx.session('student');
     const ic = await intercept(page, [{ match: api('GET', /^\/api\/v1\/student\/doubts$/), times: 4, respond: { status: 503, headers: { 'Retry-After': '0' } } }]);
-    await ctx.goto(page, '/portal/student/doubts.html');
+    await ctx.goto(page, '/portal/student/doubts');
     await page.waitForSelector('#main [data-retry]', { timeout: 15000 });
     eq(ic.hits(0), 4, 'tried 4 times (no more)');
     includes(await textOf(page, '#main'), 'busy');
@@ -69,7 +69,7 @@ export default async function resilience(suite, ctx) {
 
   await suite.test('non-idempotent write is never replayed: 503 on profile save → one request, inline error, data kept', async () => {
     const page = await ctx.session('student');
-    await ctx.goto(page, '/portal/profile.html');
+    await ctx.goto(page, '/portal/profile');
     await page.waitForSelector('#profile-form [name="city"]');
     const ic = await intercept(page, [{ match: api('PATCH', /^\/api\/v1\/auth\/me$/), times: 5 }]);
     await page.$eval('#profile-form [name="city"]', (el) => { el.value = ''; });
@@ -98,7 +98,7 @@ export default async function resilience(suite, ctx) {
     eq((await tApi.post(`/tests/${testId}/publish`)).status, 200, 'published');
 
     const page = await ctx.session('student');
-    await ctx.goto(page, `/portal/student/test.html?id=${testId}`);
+    await ctx.goto(page, `/portal/student/test?id=${testId}`);
     await page.waitForSelector('#qpanel input[name="choice"]');
     const ic = await intercept(page, [{ match: api('PUT', /\/answers$/), times: 50 }]);
     await page.$$eval('#qpanel input[name="choice"]', (els) => els[1].click());
@@ -140,7 +140,7 @@ export default async function resilience(suite, ctx) {
     await waitText(page, '.modal', 'Submit your test?');
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0', timeout: 30000 }), tap(page, '.modal [data-yes]')]);
     eq(ic2.hits(0), 2, 'submit retried after two overloaded responses');
-    assert(page.url().includes(`/portal/student/result.html?id=${testId}`), `result url ${page.url()}`);
+    assert(page.url().includes(`/portal/student/result?id=${testId}`), `result url ${page.url()}`);
     await page.waitForSelector('.score-hero');
     includes(await textOf(page, '.score-hero'), '4 / 12', 'Q1 right (4), Q2 wrong, Q3 unanswered');
     const left = await page.evaluate((id) => Object.keys(localStorage).filter((x) => x.startsWith(`vid-exam:${id}:`)).length, String(testId));
@@ -157,10 +157,10 @@ export default async function resilience(suite, ctx) {
       { match: api('POST', /^\/api\/v1\/public\/enquiries$/), times: 1, respond: { status: 429, body: JSON.stringify({ success: false, error: { code: 'RATE_LIMITED', message: 'Too many requests' } }) } },
       { match: api('POST', /^\/api\/v1\/public\/enquiries$/), times: 1 },
     ]);
-    await ctx.goto(page, '/courses/index.html');
+    await ctx.goto(page, '/courses/');
     await page.waitForFunction(() => document.querySelectorAll('[data-catalog-grid] .course-card__meta').length > 0, { timeout: 15000 });
     eq(ic.hits(0), 1, 'one 503 served, then retried');
-    await ctx.goto(page, '/contact.html');
+    await ctx.goto(page, '/contact');
     const form = 'form[data-enquiry-form]';
     await page.waitForSelector(`${form} [name="name"]`);
     await page.type(`${form} [name="name"]`, 'Busy Visitor');

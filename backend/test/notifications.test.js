@@ -72,11 +72,11 @@ test('broadcast: admin to everyone / students / teachers / batch', async () => {
 test('broadcast scope for teachers: own batches only', async () => {
   const own = s.q.batchId('NEET 2027 – Batch A');
   const notOwn = s.q.batchId('JEE 2027 – Alpha');
-  const ok = await teacher.post('/notifications/broadcast', { title: 'Bring your DPP sheets', audience: 'batch', batch_id: own, link: '/portal/student/materials.html' });
+  const ok = await teacher.post('/notifications/broadcast', { title: 'Bring your DPP sheets', audience: 'batch', batch_id: own, link: '/portal/student/materials' });
   assert.equal(ok.status, 201);
   assert.equal(ok.data.recipients, s.q.one("SELECT COUNT(*) AS n FROM enrollments WHERE batch_id = ? AND status = 'active'", own).n);
   const n = (await student.get('/notifications')).data.find((x) => x.title === 'Bring your DPP sheets');
-  assert.equal(n.link, '/portal/student/materials.html');
+  assert.equal(n.link, '/portal/student/materials');
   assert.ok(!(await other.get('/notifications')).data.some((x) => x.title === 'Bring your DPP sheets'));
 
   assert.equal((await teacher.post('/notifications/broadcast', { title: 'Not my batch', audience: 'batch', batch_id: notOwn })).status, 403);

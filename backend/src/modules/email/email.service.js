@@ -48,7 +48,7 @@ export function sendPasswordResetMail(req, userId, token) {
       console.error('[mail] password_reset not sent: set PUBLIC_ORIGIN in backend/.env');
       return { id: Number(r.lastInsertRowid), status: 'failed' };
     }
-    const url = `${origin}/portal/reset-password.html?token=${encodeURIComponent(token)}`;
+    const url = `${origin}/portal/reset-password?token=${encodeURIComponent(token)}`;
     return sendMail({ to: u.email, kind: 'password_reset', sensitive: true, ...tpl.passwordResetMail({ name: u.name, url }) });
   });
 }
@@ -57,7 +57,7 @@ export function sendPasswordResetMail(req, userId, token) {
 export function sendWelcomeMail(req, user, { selfRegistered = false } = {}) {
   return safely('welcome', () => sendMail({
     to: user.email, kind: 'welcome',
-    ...tpl.welcomeMail({ name: user.name, email: user.email, role: user.role, loginUrl: portalUrl(req, 'login.html'), selfRegistered }),
+    ...tpl.welcomeMail({ name: user.name, email: user.email, role: user.role, loginUrl: portalUrl(req, 'login'), selfRegistered }),
   }));
 }
 
@@ -66,7 +66,7 @@ export function sendEnquiryMail(req, enquiry) {
   return safely('enquiry_received', () => {
     const to = db.prepare("SELECT value FROM settings WHERE key = 'contact_email'").get()?.value?.trim();
     if (!to) return null;
-    return sendMail({ to, kind: 'enquiry_received', ...tpl.enquiryReceivedMail({ enquiry, portalUrl: portalUrl(req, 'admin/enquiries.html') }) });
+    return sendMail({ to, kind: 'enquiry_received', ...tpl.enquiryReceivedMail({ enquiry, portalUrl: portalUrl(req, 'admin/enquiries') }) });
   });
 }
 
@@ -76,7 +76,7 @@ export function sendPasswordChangedMail(req, userId, { byAdmin = false } = {}) {
     if (!u) return null;
     return sendMail({
       to: u.email, kind: 'password_changed',
-      ...tpl.passwordChangedMail({ name: u.name, when: Date.now(), byAdmin, resetUrl: portalUrl(req, 'forgot-password.html') }),
+      ...tpl.passwordChangedMail({ name: u.name, when: Date.now(), byAdmin, resetUrl: portalUrl(req, 'forgot-password') }),
     });
   });
 }

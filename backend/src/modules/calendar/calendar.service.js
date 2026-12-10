@@ -74,7 +74,7 @@ export function studentIcs(studentId, origin) {
   const ids = studentBatchIds(studentId);
   const rows = db.prepare(`${SELECT} WHERE lc.batch_id IN (${inList(ids)}) AND lc.starts_at BETWEEN ? AND ? ORDER BY lc.starts_at`)
     .all(...ids, ...windowParams());
-  return buildIcs('VIDYORA classes', rows, { portalLink: `${origin}/portal/student/timetable.html`, withMeetingLink: false, host: new URL(origin).host });
+  return buildIcs('VIDYORA classes', rows, { portalLink: `${origin}/portal/student/timetable`, withMeetingLink: false, host: new URL(origin).host });
 }
 
 /** Staff: teachers get their own batches (with links); other staff get all classes without meeting links. */
@@ -83,6 +83,6 @@ export function staffIcs(user, origin) {
   const rows = teacher
     ? db.prepare(`${SELECT} WHERE b.teacher_id = ? AND lc.starts_at BETWEEN ? AND ? ORDER BY lc.starts_at`).all(user.id, ...windowParams())
     : db.prepare(`${SELECT} WHERE lc.starts_at BETWEEN ? AND ? ORDER BY lc.starts_at`).all(...windowParams());
-  const page = teacher ? 'teacher/classes.html' : 'admin/classes.html';
+  const page = teacher ? 'teacher/classes' : 'admin/classes';
   return buildIcs('VIDYORA classes', rows, { portalLink: `${origin}/portal/${page}`, withMeetingLink: teacher, host: new URL(origin).host });
 }

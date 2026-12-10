@@ -39,7 +39,7 @@ export default async function livesession(suite, ctx0) {
     eq((await tApi.patch(`/classes/${cls.id}`, { status: 'live' })).status, 200, 'class live');
 
     const join = async (page) => {
-      await ctx.goto(page, `/portal/live.html?class=${cls.id}`);
+      await ctx.goto(page, `/portal/live?class=${cls.id}`);
       await page.waitForSelector('#pre-join');
       await page.click('#pre-join');
       await page.waitForSelector('#lv-stage');
@@ -52,10 +52,10 @@ export default async function livesession(suite, ctx0) {
       eq((await su.del(`/enrollments/${enrolmentId}`)).status, 200, 'unenrol');
       await waitText(page, 'h1', 'can’t join this class any more', { timeout: 15000 });
       includes(await page.$eval('main', (m) => m.innerText), 'no longer enrolled');
-      eq(await page.$eval('[data-live-back]', (a) => a.getAttribute('href')), '/portal/student/timetable.html', 'back to timetable');
+      eq(await page.$eval('[data-live-back]', (a) => a.getAttribute('href')), '/portal/student/timetable', 'back to timetable');
       assert(!(await page.$('#lv-retry-now')), 'no reconnect banner');
       await sleep(2500);
-      eq(new URL(page.url()).pathname, '/portal/live.html', 'stays on the explanation page');
+      eq(new URL(page.url()).pathname, '/portal/live', 'stays on the explanation page');
       await page.browserContext().close();
       const r = await su.post(`/batches/${batch.id}/enrollments`, { student_id: me.id });
       assert(r.status === 201 || r.status === 200, `re-enrol ${r.status} ${JSON.stringify(r.body)}`);
@@ -67,9 +67,9 @@ export default async function livesession(suite, ctx0) {
       await join(page);
       eq((await su.post(`/users/${me.id}/reset-password`, { new_password: 'Vidyora@123' })).status, 200, 'admin reset');
       await waitText(page, 'h1', 'Your session has ended', { timeout: 15000 });
-      await page.waitForFunction(() => location.pathname === '/portal/login.html', { timeout: 10000 });
+      await page.waitForFunction(() => location.pathname === '/portal/login', { timeout: 10000 });
       const next = new URL(page.url()).searchParams.get('next');
-      eq(next, `/portal/live.html?class=${cls.id}`, 'next points back at the live room');
+      eq(next, `/portal/live?class=${cls.id}`, 'next points back at the live room');
       await page.browserContext().close();
     });
   } finally {

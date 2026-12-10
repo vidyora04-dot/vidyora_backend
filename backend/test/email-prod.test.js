@@ -44,7 +44,7 @@ test('production: other mails keep their body; links use PUBLIC_ORIGIN, not the 
   const row = s.q.one("SELECT * FROM email_outbox WHERE kind = 'welcome' ORDER BY id DESC LIMIT 1");
   const d = await sa.get(`/email/outbox/${row.id}`);
   assert.equal(d.data.redacted, false);
-  assert.ok(d.data.body_text.includes('https://vidyora.example/portal/login.html'));
+  assert.ok(d.data.body_text.includes('https://vidyora.example/portal/login'));
   assert.ok(!d.data.body_text.includes('evil.example'));
 });
 

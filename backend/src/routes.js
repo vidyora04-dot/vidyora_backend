@@ -21,8 +21,10 @@ import liveRoutes from './modules/live/live.routes.js'; // v4 §22 (WebSocket at
 import recordingsRoutes from './modules/recordings/recordings.routes.js'; // v4 §23
 import youtubeRoutes from './modules/youtube/youtube.routes.js'; // v4 §24
 import emailRoutes from './modules/email/email.routes.js'; // v5 §28.1
+import integrationsRoutes from './modules/integrations/integrations.routes.js'; // §38 Zoom / Google Meet / Teams
 import securityRoutes from './modules/security/security.routes.js'; // §35 2FA + sessions
 import { v3Routes } from './routes-v3.js'; // v3 §16–18
+import curriculumRoutes from './modules/curriculum/curriculum.routes.js'; // §39 course builder & curriculum
 import { healthHandler, readyHandler } from './health.js';
 import { openapiHandler } from './openapi.js';
 import { metricsHandler } from './metrics.js';
@@ -37,6 +39,7 @@ api.get('/openapi.yaml', openapiHandler); // §34 docs/openapi.yaml — only out
 
 for (const r of v3Routes) api.use(r); // before v1/v2 so /classes/calendar.ics wins over /classes/:id
 
+api.use(curriculumRoutes); // §39 (literal sub-paths of /courses/:id, /batches/:id, /exports/…)
 api.use(securityRoutes); // §35 (before users/settings: /users/:id/sessions, /settings/security)
 for (const r of [authRoutes, usersRoutes, rolesRoutes, catalogRoutes, batchesRoutes, classesRoutes, materialsRoutes,
   doubtsRoutes, enquiriesRoutes, dashboardRoutes, studentRoutes, auditRoutes,
@@ -45,6 +48,7 @@ for (const r of [authRoutes, usersRoutes, rolesRoutes, catalogRoutes, batchesRou
 }
 for (const r of [liveRoutes, recordingsRoutes, youtubeRoutes]) api.use(r); // v4
 api.use(emailRoutes); // v5
+api.use(integrationsRoutes); // §38 meeting integrations (+ public signature-verified Zoom webhook)
 
 api.use(apiNotFound);
 

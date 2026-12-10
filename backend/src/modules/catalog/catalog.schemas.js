@@ -2,6 +2,15 @@ import { z } from 'zod';
 import { id, opt, nullable, text, bool } from '../../utils/schemas.js';
 
 const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Slug may contain a-z, 0-9 and hyphens').max(80);
+// §39 course-builder detail fields (lists = "what you'll learn" / requirements).
+const list = z.array(text(200)).max(20, 'At most 20 items');
+const details = (wrap) => ({
+  overview: wrap(text(10_000)),
+  outcomes: wrap(list),
+  requirements: wrap(list),
+  language: wrap(text(40)),
+  fee_text: wrap(text(120)),
+});
 const fee = z.coerce.number({ message: 'Fee must be a number' }).int('Fee must be a whole number of rupees').min(0).max(10_000_000);
 
 export const publicCoursesQuery = z.object({
@@ -25,6 +34,8 @@ export const createCourseSchema = z.object({
   level: opt(text(80)),
   fee: fee.default(0),
   is_active: bool.default(true),
+  ...details(opt),
+  status: opt(z.enum(['draft', 'published'])), // API default 'published' (compatibility); the builder sends 'draft'
 });
 
 export const updateCourseSchema = z.object({
@@ -36,6 +47,7 @@ export const updateCourseSchema = z.object({
   level: nullable(text(80)),
   fee: opt(fee),
   is_active: opt(bool),
+  ...details(nullable),
 }).refine((d) => Object.values(d).some((v) => v !== undefined), 'Nothing to update');
 
 export const subjectSchema = z.object({ name: text(100, 2) });

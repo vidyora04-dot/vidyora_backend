@@ -22,7 +22,7 @@ const STUDENT_CLASS_SELECT = `
 const shapeStudentClass = (r) => {
   // meeting_url is selected only to work out the provider; it (and any external/Jitsi join_url) is stripped.
   // join_url is kept only for VIDYORA Live (a portal path — the live room itself enforces the join window).
-  const { meeting_url, join_url, ...c } = shapeClass(r);
+  const { meeting_url, join_url, meeting, ...c } = shapeClass(r); // §38: no provider meeting state for students
   if (c.meeting_provider === 'vidyora_live') c.join_url = join_url;
   else c.join_url = null;
   const now = Date.now();
@@ -113,7 +113,7 @@ export function askDoubt(studentId, d, upload) {
   notify(teachers, {
     type: 'doubt_new', title: `New doubt from ${doubt.student_name}`,
     body: `${doubt.course_title}${doubt.subject_name ? ` · ${doubt.subject_name}` : ''}: ${doubt.question.slice(0, 140)}`,
-    link: '/portal/teacher/doubts.html',
+    link: '/portal/teacher/doubts',
   });
   return doubt;
 }

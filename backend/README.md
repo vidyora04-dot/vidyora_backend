@@ -227,6 +227,104 @@ Fresh demo DBs include two playable recordings (a real 4-second WebM clip), two 
 *Disconnect* revokes the token at Google and deletes it locally. Developer tip: the Google endpoints can be redirected for
 testing with `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_OAUTH_REVOKE_URL`, `YOUTUBE_API_BASE`, `YOUTUBE_UPLOAD_BASE`.
 
+## Meeting integrations: Zoom, Google Meet, Microsoft Teams (§38, contract `../docs/ARCHITECTURE.md` §38)
+
+Teachers can run a class on **VIDYORA Live** (default), **Zoom**, **Google Meet**, **Microsoft Teams** or any **other link**.
+For a connected provider, VIDYORA creates, updates and deletes the meeting itself. After the class it downloads the cloud
+recording into VIDYORA (Recordings, `processing → ready`), links it to the class and notifies the students. Teachers can
+still upload a file or paste a link by hand.
+
+Everything is set up by the **super admin** in the portal under **Administration → Meeting integrations**
+(`/portal/admin/integrations`). Nothing goes into `.env`. Secrets are stored encrypted with `APP_ENCRYPTION_KEY` and are never
+shown again, never logged and never included in API answers. Below, `https://vidyora.info` stands for your `PUBLIC_ORIGIN`.
+
+| URL to register | Where |
+|---|---|
+| `https://vidyora.info/api/v1/integrations/zoom/webhook` | Zoom app → Feature → Event Subscriptions |
+| `https://vidyora.info/api/v1/integrations/google_meet/callback` | Google Cloud → Credentials → OAuth client → Authorised redirect URIs |
+
+### Zoom (Server-to-Server OAuth app) — about 10 minutes
+1. Sign in at <https://marketplace.zoom.us/> with a Zoom **admin/owner** account on a **paid plan** (Pro or higher; cloud recording needs it).
+2. **Develop → Build App → Server-to-Server OAuth App → Create**. Name it "VIDYORA".
+3. **App Credentials**: copy **Account ID**, **Client ID** and **Client secret**.
+4. **Information**: fill in company name and developer contact (required to activate).
+5. **Scopes → Add scopes**: `meeting:read:admin`, `meeting:write:admin`, `recording:read:admin`, `report:read:admin`
+   (with the newer granular scopes, choose the matching meeting read/write, cloud-recording read and report participants read scopes).
+6. **Feature → Event Subscriptions** (recommended, so recordings arrive within a minute): add a subscription with the
+   endpoint URL `https://vidyora.info/api/v1/integrations/zoom/webhook` and the event **Recording → All Recordings have completed**
+   (`recording.completed`). Copy the **Secret Token**. Zoom validates the URL right away. This only works after you save the
+   Secret Token in VIDYORA (step 8), so save it in VIDYORA first, then press **Validate** in Zoom.
+7. **Activation → Activate your app**.
+8. In VIDYORA → Meeting integrations → **Zoom**, enter the Account ID, Client ID, Client secret, the **host user email**
+   (a licensed Zoom user in this account who will host every class) and the Secret Token. Press **Save**, then **Test connection**.
+   The card shows **Connected** when it works.
+9. In the Zoom web portal → **Settings → Recording**, turn on **Cloud recording**. VIDYORA creates meetings with automatic cloud recording.
+
+### Google Meet (Google Workspace) — about 15 minutes
+1. Open <https://console.cloud.google.com/> with a Workspace **admin** account and create a project, for example "VIDYORA Meet".
+2. **APIs & Services → Library**: enable the **Google Calendar API**, **Google Drive API** and **Google Meet REST API**.
+3. **OAuth consent screen**: user type **Internal** (Workspace). Add the scopes `openid`, `email`,
+   `.../auth/calendar.events`, `.../auth/drive.readonly`, `.../auth/meetings.space.readonly`.
+4. **Credentials → Create credentials → OAuth client ID → Web application**. Under **Authorised redirect URIs** add
+   `https://vidyora.info/api/v1/integrations/google_meet/callback`. Copy the **Client ID** and **Client secret**.
+5. In VIDYORA → **Google Meet**, paste them, press **Save**, then press **Connect with Google**. Sign in as the Workspace user
+   who will own the class meetings (for example classes@your-school.in) and allow access. You come back to the page with "Connected".
+6. Recording needs a Workspace edition with Meet recording (Business Standard or higher, Education Plus or Teaching & Learning add-on).
+   The host starts recording in Meet ("Record meeting"), or turns on automatic recording in the Calendar event's Meet settings.
+   Recordings are saved to the owner's Drive ("Meet Recordings") and imported from there.
+
+### Microsoft Teams (Entra ID app) — about 15 minutes
+1. Open <https://entra.microsoft.com/> as a **Global admin** → **App registrations → New registration**, name "VIDYORA",
+   "Accounts in this organizational directory only", no redirect URI → **Register**.
+2. Copy the **Directory (tenant) ID** and **Application (client) ID**.
+3. **Certificates & secrets → New client secret**. Copy the secret **Value** (not the Secret ID) and note its expiry date.
+4. **API permissions → Add → Microsoft Graph → Application permissions**: `OnlineMeetings.ReadWrite.All`,
+   `OnlineMeetingRecording.Read.All`, `OnlineMeetingArtifact.Read.All`, then click **Grant admin consent**.
+5. Allow the app to create meetings for the organiser (Teams PowerShell, once):
+   ```powershell
+   Connect-MicrosoftTeams
+   New-CsApplicationAccessPolicy -Identity VIDYORA-Meetings -AppIds "<Application (client) ID>" -Description "VIDYORA class meetings"
+   Grant-CsApplicationAccessPolicy -PolicyName VIDYORA-Meetings -Identity "<organiser UPN, e.g. classes@school.in>"
+   ```
+   The policy can take up to 30 minutes to apply.
+6. **Users →** the organiser account → copy its **Object ID**.
+7. In VIDYORA → **Microsoft Teams**, enter the tenant ID, client ID, client secret and the organiser (Object ID, or UPN).
+   Press **Save**, then **Test connection**. The organiser's Teams meeting policy must allow cloud recording; meetings are
+   created with "record automatically".
+
+### How it works for teachers and students
+- **Class form → "Where will the class happen?"** Providers that are not connected are greyed out. Saving always works: the
+  meeting is created in the background and the list shows *Creating meeting…*, *Meeting ready* or *Meeting failed — Retry*.
+- Rescheduling updates the meeting, cancelling or deleting the class deletes it, and switching provider moves it. Retries back off
+  30 s → 30 min (8 attempts). After the last attempt the teacher gets a notification.
+- **Start as host**: Zoom gives a fresh host link (`start_url`), which is never stored or shown to students. On Meet and Teams the
+  organiser opens the normal meeting link while signed in.
+- **Students** see "on Zoom / Google Meet / Teams" in the timetable. They get the link only by pressing Join (enrolled students,
+  from 15 minutes before the start).
+- **Recordings**: from 5 minutes after the class ends (or as soon as it is marked completed), the primary instance checks every
+  5 → 60 minutes for up to 48 hours. A Zoom webhook makes this immediate, and teachers can also press **Check now**. Downloads
+  stream to disk with size and quota checks (`RECORDING_UPLOAD_MAX_BYTES`, recording quota) and resume after an interruption.
+  The same provider file is never imported twice. Optional auto-publish to YouTube (private or unlisted) is in the
+  integrations page's Recordings card.
+- **Attendance**: Participation → "From the Zoom/Meet/Teams meeting" lists the provider's participant report, matched to the batch
+  by email or exact name. **Mark present from meeting report** (teacher confirms) fills the attendance sheet.
+
+Env (optional; defaults are the real endpoints): `ZOOM_API_BASE`, `ZOOM_OAUTH_BASE`, `GOOGLE_OAUTH_AUTH_URL`,
+`GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_OAUTH_REVOKE_URL`, `GOOGLE_CALENDAR_BASE`, `GOOGLE_DRIVE_BASE`, `GOOGLE_MEET_BASE`,
+`GRAPH_BASE`, `MS_LOGIN_BASE`, `INTEGRATIONS_SWEEP_MS` (15 s), `INTEGRATIONS_RETRY_BASE_MS` (30 s), `INTEGRATIONS_POLL_BASE_MS`
+(5 min), `INTEGRATIONS_IMPORT_DELAY_MIN` (5), `INTEGRATIONS_STALL_MS` (120 s), `ZOOM_WEBHOOK_TOLERANCE_S` (300),
+`INTEGRATIONS_SCHEDULER` (`1` forces the sweep under NODE_ENV=test, `0` disables it).
+Tests: `test/integrations.test.js` runs against the local mock `test/mocks/meeting-providers.js` (no accounts or internet needed).
+
+**Limitations**
+- Zoom: cloud recording and the participants report need a paid plan. All classes are hosted by the one `host_user`, and a
+  licensed user can host only one meeting at a time, so parallel classes need more licences. Creating a meeting is not
+  idempotent at Zoom: a crash at exactly the wrong moment can leave one unused meeting.
+- Google Meet: recording needs a Workspace edition that includes it. Students outside the domain may have to be admitted
+  ("Ask to join"). Participant names come without emails, so matching is by exact name.
+- Teams: needs Microsoft 365 with Teams, the application access policy and a meeting policy that allows recording.
+  Channel meetings are not covered.
+
 ## Account security: 2FA + sessions (§35, contract `../docs/ARCHITECTURE.md` §35)
 
 Code: `src/modules/security/` (`totp.js` RFC 6238/4226 + base32 on `node:crypto`, `security.service.js` 2FA,

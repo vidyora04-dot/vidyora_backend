@@ -5,7 +5,7 @@ import { tap, assert, eq, includes, noErrors, waitText, textOf, sleep, confirmMo
 const PERM = 'enquiries.read';
 
 async function toggleAdminPerm(page, adminRoleId, wantChecked) {
-  await ctx_goto(page, '/portal/admin/roles.html');
+  await ctx_goto(page, '/portal/admin/roles');
   const sel = `input[type="checkbox"][data-role="${adminRoleId}"][data-perm="${PERM}"]`;
   await page.waitForSelector(sel);
   const checked = await page.$eval(sel, (c) => c.checked);
@@ -29,7 +29,7 @@ export default async function superadmin(suite, ctx) {
   const superRole = roles.find((r) => r.key === 'super_admin');
 
   await suite.test('roles matrix renders; super_admin column locked', async () => {
-    await ctx.goto(sa, '/portal/admin/roles.html');
+    await ctx.goto(sa, '/portal/admin/roles');
     await sa.waitForSelector(`input[data-role="${adminRole.id}"][data-perm="users.read"]`);
     const locked = await sa.$$eval(`input[data-role="${superRole.id}"]`, (cbs) => cbs.length > 0 && cbs.every((c) => c.disabled && c.checked));
     assert(locked, 'super admin checkboxes all checked + disabled');
@@ -41,14 +41,14 @@ export default async function superadmin(suite, ctx) {
     await toggleAdminPerm(sa, adminRole.id, false);
     const admin = await ctx.session('admin');
     const hrefs = await admin.$$eval('.sidebar .nav-link', (as) => as.map((a) => a.getAttribute('href')));
-    assert(!hrefs.includes('/portal/admin/enquiries.html'), 'Enquiries hidden from menu');
-    await ctx.goto(admin, '/portal/admin/enquiries.html');
+    assert(!hrefs.includes('/portal/admin/enquiries'), 'Enquiries hidden from menu');
+    await ctx.goto(admin, '/portal/admin/enquiries');
     await admin.waitForSelector('.status-page__code');
-    assert(admin.url().includes('/portal/403.html'), `admin at ${admin.url()}`);
+    assert(admin.url().includes('/portal/403'), `admin at ${admin.url()}`);
     const status = await admin.evaluate(() => fetch('/api/v1/enquiries').then((r) => r.status));
     eq(status, 403, 'API status');
     // dashboard still works without the permission
-    await ctx.goto(admin, '/portal/admin/index.html');
+    await ctx.goto(admin, '/portal/admin/');
     await admin.waitForSelector('h1');
     await sleep(800);
     noErrors(admin, [EXPECTED_HTTP]);
@@ -58,21 +58,21 @@ export default async function superadmin(suite, ctx) {
   await suite.test(`restore ${PERM} → admin regains access immediately`, async () => {
     await toggleAdminPerm(sa, adminRole.id, true);
     const admin = ctx.state.revokedAdminPage || await ctx.session('admin');
-    await ctx.goto(admin, '/portal/admin/enquiries.html');
+    await ctx.goto(admin, '/portal/admin/enquiries');
     await waitText(admin, 'h1', 'Enquiries');
     const hrefs = await admin.$$eval('.sidebar .nav-link', (as) => as.map((a) => a.getAttribute('href')));
-    assert(hrefs.includes('/portal/admin/enquiries.html'), 'Enquiries back in the menu');
+    assert(hrefs.includes('/portal/admin/enquiries'), 'Enquiries back in the menu');
     eq(await admin.evaluate(() => fetch('/api/v1/enquiries').then((r) => r.status)), 200);
     await admin.closeAll();
   });
 
   await suite.test('admin cannot open roles editor for writing / settings / audit', async () => {
     const admin = await ctx.session('admin');
-    await ctx.goto(admin, '/portal/admin/roles.html');
+    await ctx.goto(admin, '/portal/admin/roles');
     await admin.waitForSelector(`input[data-role="${adminRole.id}"]`);
     const anyEnabled = await admin.$$eval('input[type="checkbox"][data-perm]', (cbs) => cbs.some((c) => !c.disabled));
     assert(!anyEnabled, 'admin sees read-only matrix');
-    for (const p of ['/portal/admin/settings.html', '/portal/admin/audit.html']) {
+    for (const p of ['/portal/admin/settings', '/portal/admin/audit']) {
       await ctx.goto(admin, p);
       await admin.waitForSelector('.status-page__code');
     }
@@ -89,7 +89,7 @@ export default async function superadmin(suite, ctx) {
   };
 
   await suite.test('site settings: invalid email rejected, valid save persists', async () => {
-    await ctx.goto(sa, '/portal/admin/settings.html');
+    await ctx.goto(sa, '/portal/admin/settings');
     await sa.waitForSelector('#settings-form [name="contact_email"]');
     const setVal = async (name, v) => {
       await sa.$eval(`#settings-form [name="${name}"]`, (el) => { el.value = ''; });
@@ -119,7 +119,7 @@ export default async function superadmin(suite, ctx) {
     eq(tel.replace(/\s/g, ''), 'tel:+919876511122', 'tel link');
     const wa = await page.$eval('footer a[data-setting="whatsapp"]', (a) => a.getAttribute('href'));
     includes(wa, 'wa.me/919876511123');
-    await ctx.goto(page, '/contact.html');
+    await ctx.goto(page, '/contact');
     await sleep(300);
     const t = await textOf(page, 'main');
     includes(t, settings.contact_email, 'contact page shows email');
@@ -129,7 +129,7 @@ export default async function superadmin(suite, ctx) {
   });
 
   await suite.test('audit log lists permission change and settings update', async () => {
-    await ctx.goto(sa, '/portal/admin/audit.html');
+    await ctx.goto(sa, '/portal/admin/audit');
     await sa.waitForSelector('#list table, #list .state');
     const t = await textOf(sa, '#list');
     includes(t, 'role.permissions.update');

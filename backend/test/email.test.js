@@ -55,9 +55,9 @@ test('forgot-password records a reset mail only for an active account (no enumer
   const row = lastRow('password_reset');
   assert.equal(row.to_email, 'ananya.reddy@example.in');
   assert.equal(row.status, 'outbox');
-  const m = row.body_text.match(/(https?:\/\/[^\s]+\/portal\/reset-password\.html\?token=([\w-]+))/);
+  const m = row.body_text.match(/(https?:\/\/[^\s]+\/portal\/reset-password\?token=([\w-]+))/);
   assert.ok(m, 'text body carries the reset link');
-  assert.ok(row.body_html.includes('/portal/reset-password.html?token='));
+  assert.ok(row.body_html.includes('/portal/reset-password?token='));
 
   // The mailed token really resets the password.
   const reset = await c.post('/auth/reset-password', { token: decodeURIComponent(m[2]), new_password: 'NewPass123' });
@@ -68,7 +68,7 @@ test('forgot-password records a reset mail only for an active account (no enumer
   const d = await sa.get(`/email/outbox/${row.id}`);
   assert.equal(d.status, 200);
   assert.equal(d.data.redacted, false);
-  assert.ok(d.data.body_text.includes('reset-password.html?token='));
+  assert.ok(d.data.body_text.includes('reset-password?token='));
 });
 
 test('welcome mail on self-registration, admin-created user and enquiry convert — never with a password', async () => {
@@ -80,7 +80,7 @@ test('welcome mail on self-registration, admin-created user and enquiry convert 
   assert.ok(!row.body_text.includes('Kiran1234x') && !row.body_html.includes('Kiran1234x'));
   assert.ok(row.body_html.includes('Kiran &lt;b&gt;Das&lt;/b&gt;'), 'names are HTML-escaped');
   assert.ok(!row.body_html.includes('<b>Das</b>'));
-  assert.ok(row.body_text.includes('/portal/login.html'));
+  assert.ok(row.body_text.includes('/portal/login'));
 
   const admin = await s.as('admin@vidyora.local');
   const u = await admin.post('/users', { name: 'Neha Teacher', email: 'neha.t@example.in', phone: '+91 90000 66666', password: 'TeachPass99', role: 'teacher' });

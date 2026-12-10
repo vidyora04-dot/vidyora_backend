@@ -23,7 +23,7 @@ export default async function teacher(suite, ctx) {
   S.tBatch = { id: batch.id, name: batch.name, course_id: batch.course_id, course_title: batch.course_title };
 
   await suite.test('dashboard renders with own numbers', async () => {
-    await ctx.goto(page, '/portal/teacher/index.html');
+    await ctx.goto(page, '/portal/teacher/');
     await page.waitForSelector('.stats .stat');
     const tiles = await page.$$eval('.stats .stat', (els) => Object.fromEntries(els.map((e) => [e.querySelector('.stat__label').textContent.trim(), e.querySelector('.stat__value').textContent.trim()])));
     eq(tiles['My batches'], String(myBatches.length), 'My batches tile');
@@ -32,7 +32,7 @@ export default async function teacher(suite, ctx) {
   });
 
   await suite.test('sees only own batches (UI + API scope)', async () => {
-    await ctx.goto(page, '/portal/teacher/batches.html');
+    await ctx.goto(page, '/portal/teacher/batches');
     await settled(page);
     const t = await textOf(page, '#list');
     for (const b of myBatches) includes(t, b.name);
@@ -57,7 +57,7 @@ export default async function teacher(suite, ctx) {
   await suite.test('classes: schedule, start (opens meeting), attendance, end', async () => {
     // v2 Jitsi path (VIDYORA Live start is covered by specs/live.js)
     eq((await (await ctx.ApiClient.as('superadmin@vidyora.local')).put('/settings/media', { meeting_provider: 'jitsi' })).status, 200, 'provider → jitsi');
-    await ctx.goto(page, '/portal/teacher/classes.html');
+    await ctx.goto(page, '/portal/teacher/classes');
     await settled(page);
     const opts = await page.$$eval('#cl-batch option', (o) => o.map((x) => x.textContent));
     assert(!opts.some((o) => o.includes('JEE 2027')), 'batch filter only own batches');
@@ -96,7 +96,7 @@ export default async function teacher(suite, ctx) {
   });
 
   await suite.test('materials: upload a PDF for own course; only own courses offered', async () => {
-    await ctx.goto(page, '/portal/teacher/materials.html');
+    await ctx.goto(page, '/portal/teacher/materials');
     await settled(page);
     await tap(page, '[data-action="create"]');
     await page.waitForSelector('#up-file');
@@ -127,7 +127,7 @@ export default async function teacher(suite, ctx) {
   S.testQuestions = QUESTIONS;
 
   await suite.test('tests: create, add 3 questions (validation), publish', async () => {
-    await ctx.goto(page, '/portal/teacher/tests.html');
+    await ctx.goto(page, '/portal/teacher/tests');
     await settled(page);
     S.testTitle = `QA Chapter Test ${stamp}`;
     await tap(page, '[data-action="create"]');
@@ -141,7 +141,7 @@ export default async function teacher(suite, ctx) {
     await fill(page, 'answers_visibility', 'immediately'); // student spec reviews answers right after submitting
     await fill(page, 'instructions', 'Answer all questions. +4 / −1.');
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), submitModal(page)]);
-    assert(page.url().includes('/portal/teacher/test-edit.html?id='), `redirected to editor: ${page.url()}`);
+    assert(page.url().includes('/portal/teacher/test-edit?id='), `redirected to editor: ${page.url()}`);
     S.testId = Number(new URL(page.url()).searchParams.get('id'));
     await waitText(page, 'h1', S.testTitle);
     // publish disabled with 0 questions
@@ -183,7 +183,7 @@ export default async function teacher(suite, ctx) {
   });
 
   await suite.test('doubts: answer an open doubt', async () => {
-    await ctx.goto(page, '/portal/teacher/doubts.html');
+    await ctx.goto(page, '/portal/teacher/doubts');
     await settled(page);
     const form = await page.$('form[data-answer]');
     assert(form, 'an open doubt exists');
@@ -200,7 +200,7 @@ export default async function teacher(suite, ctx) {
   });
 
   await suite.test('results view of a test with attempts', async () => {
-    await ctx.goto(page, '/portal/teacher/tests.html');
+    await ctx.goto(page, '/portal/teacher/tests');
     await settled(page);
     const tests = (await tApi.get('/tests?limit=100')).data.filter((t) => Number(t.attempt_count) > 0);
     assert(tests.length, 'teacher has a test with attempts (seed)');
@@ -215,7 +215,7 @@ export default async function teacher(suite, ctx) {
   });
 
   await suite.test('announcement to own batch only', async () => {
-    await ctx.goto(page, '/portal/teacher/announcements.html');
+    await ctx.goto(page, '/portal/teacher/announcements');
     await page.waitForSelector('#an-form');
     const opts = await page.$$eval('#an-form [name="batch_id"] option', (o) => o.map((x) => x.textContent));
     assert(!opts.some((o) => o.includes('JEE 2027')), 'only own batches');

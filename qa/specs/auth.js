@@ -12,7 +12,7 @@ export default async function auth(suite, ctx) {
 
   await suite.test('register a new student → lands on student dashboard', async () => {
     const page = await ctx.newPage({ width: 360, height: 800 });
-    await ctx.goto(page, '/portal/register.html');
+    await ctx.goto(page, '/portal/register');
     await page.waitForSelector('#register-form');
     const f = '#register-form';
     await page.type(`${f} [name="name"]`, newStudent.name);
@@ -32,7 +32,7 @@ export default async function auth(suite, ctx) {
     noErrors(page, [EXPECTED_HTTP]);
     // duplicate email shows a clear error
     const p2 = await ctx.newPage();
-    await ctx.goto(p2, '/portal/register.html');
+    await ctx.goto(p2, '/portal/register');
     await p2.type('#register-form [name="name"]', 'Dup');
     await p2.type('#register-form [name="email"]', newStudent.email);
     await p2.type('#register-form [name="phone"]', '9820012345');
@@ -57,12 +57,12 @@ export default async function auth(suite, ctx) {
 
   await suite.test('wrong password shows an error and stays on login', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/portal/login.html');
+    await ctx.goto(page, '/portal/login');
     await page.type('#login-form [name="email"]', USERS.admin);
     await page.type('#login-form [name="password"]', 'wrong-password');
     await page.click('#login-form [type="submit"]');
     await waitText(page, '[data-form-alert]', 'Invalid email or password');
-    assert(path(page).startsWith('/portal/login.html'), 'still on login');
+    assert(path(page).startsWith('/portal/login'), 'still on login');
     await page.closeAll();
   });
 
@@ -71,23 +71,23 @@ export default async function auth(suite, ctx) {
     await page.click('[data-user-toggle]');
     await page.waitForSelector('#user-menu-panel:not([hidden]) [data-logout]');
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('[data-logout]')]);
-    assert(path(page).startsWith('/portal/login.html'), `after logout at ${path(page)}`);
-    await ctx.goto(page, '/portal/teacher/index.html');
+    assert(path(page).startsWith('/portal/login'), `after logout at ${path(page)}`);
+    await ctx.goto(page, '/portal/teacher/');
     await page.waitForSelector('#login-form');
-    assert(path(page).startsWith('/portal/login.html?next='), `protected page redirect after logout: ${path(page)}`);
+    assert(path(page).startsWith('/portal/login?next='), `protected page redirect after logout: ${path(page)}`);
     await page.closeAll();
   });
 
   await suite.test('protected page → login?next= → back to that page after login', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/portal/admin/users.html?tab=teacher');
+    await ctx.goto(page, '/portal/admin/users?tab=teacher');
     await page.waitForSelector('#login-form');
-    eq(path(page), `/portal/login.html?next=${encodeURIComponent('/portal/admin/users.html?tab=teacher')}`);
+    eq(path(page), `/portal/login?next=${encodeURIComponent('/portal/admin/users?tab=teacher')}`);
     await waitText(page, '.alert', 'sign in to continue');
     await page.type('#login-form [name="email"]', USERS.admin);
     await page.type('#login-form [name="password"]', PASSWORD);
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#login-form [type="submit"]')]);
-    eq(path(page), '/portal/admin/users.html?tab=teacher');
+    eq(path(page), '/portal/admin/users?tab=teacher');
     await waitText(page, 'h1', 'Users');
     // open-redirect protection
     await page.closeAll();
@@ -99,17 +99,17 @@ export default async function auth(suite, ctx) {
 
   await suite.test('forbidden page shows the 403 page (student → admin, teacher → roles)', async () => {
     const page = await ctx.session('student');
-    await ctx.goto(page, '/portal/admin/users.html');
+    await ctx.goto(page, '/portal/admin/users');
     await page.waitForSelector('.status-page__code');
-    assert(path(page).startsWith('/portal/403.html'), `student at ${path(page)}`);
+    assert(path(page).startsWith('/portal/403'), `student at ${path(page)}`);
     includes(await textOf(page, 'main'), 'don’t have access');
     await page.closeAll();
     const t = await ctx.session('teacher');
-    await ctx.goto(t, '/portal/admin/roles.html');
+    await ctx.goto(t, '/portal/admin/roles');
     await t.waitForSelector('.status-page__code');
-    assert(path(t).startsWith('/portal/403.html'), `teacher at ${path(t)}`);
+    assert(path(t).startsWith('/portal/403'), `teacher at ${path(t)}`);
     // teacher sidebar never offers admin pages
-    await ctx.goto(t, '/portal/teacher/index.html');
+    await ctx.goto(t, '/portal/teacher/');
     const hrefs = await t.$$eval('.sidebar .nav-link', (as) => as.map((a) => a.getAttribute('href')));
     assert(!hrefs.some((h) => h.includes('/admin/')), 'teacher menu has no admin links');
     await t.closeAll();
@@ -117,13 +117,13 @@ export default async function auth(suite, ctx) {
 
   await suite.test('forgot password → dev reset link → new password works, old fails, link single-use', async () => {
     const page = await ctx.newPage({ width: 360, height: 800 });
-    await ctx.goto(page, '/portal/login.html');
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('a[href="/portal/forgot-password.html"]')]);
+    await ctx.goto(page, '/portal/login');
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('a[href="/portal/forgot-password"]')]);
     await page.type('#forgot-form [name="email"]', newStudent.email);
     await page.click('#forgot-form [type="submit"]');
     await waitText(page, '#done', 'a reset link has been sent');
-    const link = await page.$eval('#done a[href*="reset-password.html?token="]', (a) => a.getAttribute('href'));
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#done a[href*="reset-password.html?token="]')]);
+    const link = await page.$eval('#done a[href*="reset-password?token="]', (a) => a.getAttribute('href'));
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#done a[href*="reset-password?token="]')]);
     const newPass = 'QaReset#2026!';
     await page.type('#reset-form [name="new_password"]', newPass);
     await page.type('#reset-form [name="confirm"]', newPass);
@@ -137,7 +137,7 @@ export default async function auth(suite, ctx) {
     await page.click('#reset-form [type="submit"]');
     await waitText(page, '[data-form-alert]', 'invalid or has expired');
     // unknown email still says "check your inbox" without a link (no enumeration)
-    await ctx.goto(page, '/portal/forgot-password.html');
+    await ctx.goto(page, '/portal/forgot-password');
     await page.type('#forgot-form [name="email"]', 'nobody.here@example.in');
     await page.click('#forgot-form [type="submit"]');
     await waitText(page, '#done', 'a reset link has been sent');
@@ -145,7 +145,7 @@ export default async function auth(suite, ctx) {
     await page.closeAll();
     // old password fails, new works
     const p2 = await ctx.newPage();
-    await ctx.goto(p2, '/portal/login.html');
+    await ctx.goto(p2, '/portal/login');
     await p2.type('#login-form [name="email"]', newStudent.email);
     await p2.type('#login-form [name="password"]', newStudent.password);
     await p2.click('#login-form [type="submit"]');
@@ -160,12 +160,12 @@ export default async function auth(suite, ctx) {
 
   await suite.test('suspended user cannot log in', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/portal/login.html');
+    await ctx.goto(page, '/portal/login');
     await page.type('#login-form [name="email"]', 'vikram.joshi@example.in');
     await page.type('#login-form [name="password"]', PASSWORD);
     await page.click('#login-form [type="submit"]');
     await waitText(page, '[data-form-alert]', 'suspended');
-    assert(path(page).startsWith('/portal/login.html'), 'stays on login');
+    assert(path(page).startsWith('/portal/login'), 'stays on login');
     await page.closeAll();
   });
 
@@ -174,7 +174,7 @@ export default async function auth(suite, ctx) {
     await ctx.goto(page, '/portal/');
     await page.waitForSelector('#main');
     assert(path(page).startsWith('/portal/teacher/'), `portal root → ${path(page)}`);
-    await ctx.goto(page, '/portal/login.html');
+    await ctx.goto(page, '/portal/login');
     await page.waitForSelector('#main');
     assert(path(page).startsWith('/portal/teacher/'), `login page while signed in → ${path(page)}`);
     await page.closeAll();

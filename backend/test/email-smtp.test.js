@@ -113,7 +113,7 @@ test('forgot-password mail is sent with the reset link (request not delayed by f
   await waitMail();
   assert.equal(mock.messages.length, n + 1);
   const raw = mock.messages.at(-1).data.replace(/=\r\n/g, '');
-  assert.match(raw, /reset-password\.html\?token=3D|reset-password\.html\?token=/);
+  assert.match(raw, /reset-password\?token=3D|reset-password\?token=/);
   const row = s.q.one("SELECT * FROM email_outbox WHERE kind = 'password_reset' ORDER BY id DESC LIMIT 1");
   assert.equal(row.status, 'sent');
 });

@@ -108,9 +108,9 @@ test('complete → ready, class recording_url set, enrolled students notified', 
   assert.equal(done.data.status, 'ready');
   assert.equal(done.data.size_bytes, SAMPLE.length);
   assert.equal(done.data.stream_url, `/api/v1/recordings/${rec.id}/stream`);
-  assert.equal(s.q.one('SELECT recording_url FROM live_classes WHERE id = ?', classId).recording_url, `/portal/recording.html?id=${rec.id}`);
+  assert.equal(s.q.one('SELECT recording_url FROM live_classes WHERE id = ?', classId).recording_url, `/portal/recording?id=${rec.id}`);
   const notes = (await student.get('/notifications?unread=1&limit=100')).data;
-  assert.ok(notes.some((n) => n.type === 'recording_ready' && n.link === `/portal/recording.html?id=${rec.id}`));
+  assert.ok(notes.some((n) => n.type === 'recording_ready' && n.link === `/portal/recording?id=${rec.id}`));
   assert.equal((await putChunk(teacher, rec.id, 2, SAMPLE.subarray(0, 10))).status, 409);
   assert.equal((await teacher.post(`/recordings/${rec.id}/complete`, {})).status, 200); // idempotent retry
 });

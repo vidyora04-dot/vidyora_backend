@@ -16,7 +16,7 @@ export default async function student(suite, ctx) {
   const stamp = Date.now().toString(36).slice(-5);
 
   await suite.test('dashboard tiles + upcoming classes', async () => {
-    await ctx.goto(page, '/portal/student/index.html');
+    await ctx.goto(page, '/portal/student/');
     await page.waitForSelector('.stats .stat');
     const d = (await sApi.get('/student/dashboard')).data;
     const tiles = await page.$$eval('.stats .stat', (els) => Object.fromEntries(els.map((e) => [e.querySelector('.stat__label').textContent.trim(), e.querySelector('.stat__value').textContent.trim()])));
@@ -26,7 +26,7 @@ export default async function student(suite, ctx) {
   });
 
   await suite.test('my courses lists enrolled batches with teacher', async () => {
-    await ctx.goto(page, '/portal/student/courses.html');
+    await ctx.goto(page, '/portal/student/courses');
     await settled(page);
     const t = await textOf(page, '#main');
     includes(t, 'NEET Complete'); includes(t, 'Dr. Anil Verma');
@@ -45,7 +45,7 @@ export default async function student(suite, ctx) {
       title = `QA Join Solo ${stamp}`;
       await adminApi.post('/classes', { batch_id: b.id, title, starts_at: new Date(Date.now() + 3 * 60e3).toISOString(), duration_min: 60, is_free: false });
     }
-    await ctx.goto(page, '/portal/student/timetable.html');
+    await ctx.goto(page, '/portal/student/timetable');
     await settled(page);
     await waitText(page, '#main', title);
     await clickInRow(page, title, '[data-join-class]', { rowSelector: 'li, article, .class-item, tr' });
@@ -65,7 +65,7 @@ export default async function student(suite, ctx) {
   });
 
   await suite.test('materials: open uploaded PDF, download allowed / view-only enforced', async () => {
-    await ctx.goto(page, '/portal/student/materials.html');
+    await ctx.goto(page, '/portal/student/materials');
     await settled(page);
     const t = await textOf(page, '#main');
     if (S.pdfTitle) includes(t, S.pdfTitle);
@@ -100,7 +100,7 @@ export default async function student(suite, ctx) {
   });
 
   await suite.test('doubt: ask → teacher answers → student sees answer + notification', async () => {
-    await ctx.goto(page, '/portal/student/doubts.html');
+    await ctx.goto(page, '/portal/student/doubts');
     await page.waitForSelector('#ask form');
     const course = S.tBatch?.course_title || 'NEET Complete';
     const question = `QA doubt ${stamp}: why is the sky blue during the day?`;
@@ -114,7 +114,7 @@ export default async function student(suite, ctx) {
     includes(await textOf(page, '#list'), 'Waiting for teacher');
     // teacher answers in the UI
     const teacher = await ctx.session('teacher');
-    await ctx.goto(teacher, '/portal/teacher/doubts.html');
+    await ctx.goto(teacher, '/portal/teacher/doubts');
     await settled(teacher);
     await waitText(teacher, '#list', question);
     const id = await teacher.evaluate((q) => [...document.querySelectorAll('article.doubt')].find((a) => a.textContent.includes(q)).querySelector('form[data-answer]').dataset.answer, question);
@@ -152,7 +152,7 @@ export default async function student(suite, ctx) {
       for (const q of questions) await tApi.post(`/tests/${testId}/questions`, { question: q.q, options: q.opts, correct_index: q.correct, marks: 4, explanation: q.exp });
       await tApi.post(`/tests/${testId}/publish`);
     }
-    await ctx.goto(page, '/portal/student/tests.html');
+    await ctx.goto(page, '/portal/student/tests');
     await settled(page);
     await waitText(page, '#list', title);
     await clickInRow(page, title, '[data-start]', { rowSelector: 'article' });
@@ -187,7 +187,7 @@ export default async function student(suite, ctx) {
     eq(await page.$$eval('#qpanel input[name="choice"]', (els) => els.findIndex((e) => e.checked)), questions[0].correct, 'Q1 restored after reload');
     // a fresh browser (no local backup) resumes from the server
     const other = await ctx.session('student');
-    await ctx.goto(other, `/portal/student/test.html?id=${testId}`);
+    await ctx.goto(other, `/portal/student/test?id=${testId}`);
     await other.waitForSelector('#qpanel input[name="choice"]');
     await tap(other, '[data-goto="1"]');
     await other.waitForFunction(() => document.querySelector('#q-num').textContent.includes('Question 2'));
@@ -199,7 +199,7 @@ export default async function student(suite, ctx) {
     await waitText(page, '.modal', 'Submit your test?');
     includes(await textOf(page, '.modal'), 'Not answered');
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), tap(page, '.modal [data-yes]')]);
-    assert(page.url().includes(`/portal/student/result.html?id=${testId}`), `result url ${page.url()}`);
+    assert(page.url().includes(`/portal/student/result?id=${testId}`), `result url ${page.url()}`);
     await page.waitForSelector('.score-hero');
     const hero = await textOf(page, '.score-hero');
     includes(hero, '3 / 12', 'score = 4 − 1 (negative) = 3 of 12');
@@ -211,10 +211,10 @@ export default async function student(suite, ctx) {
     includes(items[2], 'Not answered'); includes(items[2], questions[2].exp);
     eq(await page.$$eval('.q-item:nth-child(2) .is-correct', (e) => e.length), 1, 'correct option highlighted');
     // tests list shows submitted + score; restarting is refused with a clear page
-    await ctx.goto(page, '/portal/student/tests.html');
+    await ctx.goto(page, '/portal/student/tests');
     await settled(page);
     await waitText(page, '#list', 'Score: 3');
-    await ctx.goto(page, `/portal/student/test.html?id=${testId}`);
+    await ctx.goto(page, `/portal/student/test?id=${testId}`);
     await waitText(page, '#main', 'can’t be started');
     S.studentScore = { testId, title };
     ok();
@@ -223,7 +223,7 @@ export default async function student(suite, ctx) {
   await suite.test('teacher sees the student’s result in test results', async () => {
     if (!S.studentScore) throw new Error('needs the test flow');
     const teacher = await ctx.session('teacher');
-    await ctx.goto(teacher, `/portal/teacher/test-edit.html?id=${S.studentScore.testId}`);
+    await ctx.goto(teacher, `/portal/teacher/test-edit?id=${S.studentScore.testId}`);
     await teacher.waitForSelector('[data-action="results"]');
     await tap(teacher, '[data-action="results"]');
     await teacher.waitForSelector('#res .stats');
@@ -234,13 +234,13 @@ export default async function student(suite, ctx) {
   });
 
   await suite.test('progress + attendance pages show data consistent with the API', async () => {
-    await ctx.goto(page, '/portal/student/progress.html');
+    await ctx.goto(page, '/portal/student/progress');
     await settled(page);
     const p = (await sApi.get('/student/progress')).data;
     const t = await textOf(page, '#main');
     includes(t, `${p.tests.attempted}`); includes(t, 'Attendance');
     assert(p.tests.attempted >= 1, 'at least one test attempted');
-    await ctx.goto(page, '/portal/student/attendance.html');
+    await ctx.goto(page, '/portal/student/attendance');
     await settled(page);
     const a = (await sApi.get('/student/attendance')).data;
     const at = await textOf(page, '#main');
@@ -250,7 +250,7 @@ export default async function student(suite, ctx) {
   });
 
   await suite.test('profile edit + change password', async () => {
-    await ctx.goto(page, '/portal/profile.html');
+    await ctx.goto(page, '/portal/profile');
     await page.waitForSelector('#profile-form');
     const set = async (sel, v) => { await page.$eval(sel, (el) => { el.value = ''; }); await page.type(sel, v); };
     await set('#profile-form [name="city"]', 'Udaipur');
@@ -283,7 +283,7 @@ export default async function student(suite, ctx) {
 
   await suite.test('notifications: page lists items, mark one read, mark all read clears the bell', async () => {
     const fresh = await ctx.session('student');
-    await ctx.goto(fresh, '/portal/notifications.html');
+    await ctx.goto(fresh, '/portal/notifications');
     await settled(fresh);
     const t = await textOf(fresh, '#main');
     if (S.broadcastTitle) includes(t, S.broadcastTitle);

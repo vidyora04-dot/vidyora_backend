@@ -191,7 +191,7 @@ export function publish(user, id) {
     const recipients = t.batch_id != null ? batchStudentIds(t.batch_id) : courseStudentIds(t.course_id);
     notify(recipients, {
       type: 'test_published', title: `New test: ${t.title}`,
-      body: `${t.course_title} · ${t.question_count} questions · ${t.duration_min} min`, link: '/portal/student/tests.html',
+      body: `${t.course_title} · ${t.question_count} questions · ${t.duration_min} min`, link: '/portal/student/tests',
     });
   }
   return get(user, id);

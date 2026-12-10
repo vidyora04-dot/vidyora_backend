@@ -60,7 +60,7 @@ test('security headers per area: CSP, frame-ancestors none, Permissions-Policy, 
 
   const site = await fetch(`${srv.origin}/`);
   assert.match(site.headers.get('content-security-policy'), /frame-src[^;]*https:\/\/www\.youtube-nocookie\.com/);
-  const portal = await fetch(`${srv.origin}/portal/login.html`);
+  const portal = await fetch(`${srv.origin}/portal/login`);
   const pcsp = portal.headers.get('content-security-policy');
   assert.match(pcsp, /media-src[^;]*blob:/);
   assert.ok(!/youtube-nocookie/.test(pcsp), 'youtube frames are website-only');

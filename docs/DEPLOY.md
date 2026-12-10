@@ -184,7 +184,7 @@ sudo rm -f /etc/nginx/sites-enabled/default
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-Open `https://vidyora.example.com/` and `https://vidyora.example.com/portal/login.html`, log in as the super admin.
+Open `https://vidyora.example.com/` and `https://vidyora.example.com/portal/login`, log in as the super admin.
 
 Certificates renew automatically (`certbot.timer`). Test once: `sudo certbot renew --dry-run`.
 
@@ -194,7 +194,7 @@ What the nginx file does: redirects HTTP → HTTPS and `www` → main domain; fo
 
 ## 9. Email
 
-In the portal: **Super admin → Settings → Email** (`/portal/admin/email.html`). The status card shows `smtp` when
+In the portal: **Super admin → Settings → Email** (`/portal/admin/email`). The status card shows `smtp` when
 `SMTP_HOST` is set. Use **Send test email** to check. If you changed `backend/.env`, restart first:
 `docker compose up -d` (it re-reads the file).
 

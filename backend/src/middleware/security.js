@@ -66,6 +66,8 @@ const csp = (extra = {}) => helmet.contentSecurityPolicy({ useDefaults: false, d
 
 const websiteCsp = csp({ 'frame-src': ['https://www.youtube-nocookie.com'] }); // click-to-load video embeds (website only)
 const portalCsp = csp({ 'media-src': ["'self'", 'blob:'] }); // live classroom + recording player use blob: media
+// §39 course player only: click-to-load youtube-nocookie lessons (every other portal page keeps frame-src 'none').
+const learnCsp = csp({ 'media-src': ["'self'", 'blob:'], 'frame-src': ['https://www.youtube-nocookie.com'] });
 const apiCsp = csp();
 
 const baseHeaders = helmet({
@@ -99,12 +101,14 @@ function precompute(cspMw) {
   if (failed) throw failed;
   return { headers: [...set.entries()], removed: [...removed] };
 }
-const AREA_HEADERS = { api: precompute(apiCsp), portal: precompute(portalCsp), website: precompute(websiteCsp) };
+const AREA_HEADERS = { api: precompute(apiCsp), portal: precompute(portalCsp), learn: precompute(learnCsp), website: precompute(websiteCsp) };
 
 /** Helmet headers + Permissions-Policy + per-area CSP (website / portal / api). */
 export function securityHeaders(req, res, next) {
   const p = req.path;
-  const area = p.startsWith('/api/') || p === '/api' ? AREA_HEADERS.api : p.startsWith('/portal') ? AREA_HEADERS.portal : AREA_HEADERS.website;
+  const area = p.startsWith('/api/') || p === '/api' ? AREA_HEADERS.api
+    : (p === '/portal/learn' || p === '/portal/learn.html') ? AREA_HEADERS.learn
+      : p.startsWith('/portal') ? AREA_HEADERS.portal : AREA_HEADERS.website;
   for (const k of area.removed) res.removeHeader(k);
   for (const [k, v] of area.headers) res.setHeader(k, v);
   next();

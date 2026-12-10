@@ -16,14 +16,14 @@ export default async function email(suite, ctx) {
   for (const width of [360, 1280]) {
     await suite.test(`super admin: email page @${width}px renders (outbox mode, guide, menu, no overflow)`, async () => {
       const p = await ctx.session('super', { width, height: 820 });
-      await ctx.goto(p, '/portal/admin/email.html');
+      await ctx.goto(p, '/portal/admin/email');
       await settled(p);
       await p.waitForSelector('#em-mode[data-mode="outbox"]');
       eq(await p.$eval('#main h1', (e) => e.textContent.trim()), 'Email');
       includes(await textOf(p, '#em-status'), 'Outbox only');
       assert(await p.$eval('#em-guide details', (d) => d.open), 'SMTP guide open in outbox mode');
       includes(await textOf(p, '#em-guide'), 'SMTP_HOST=');
-      assert(await p.$('.sidebar a[href="/portal/admin/email.html"][aria-current="page"]'), 'menu entry (current)');
+      assert(await p.$('.sidebar a[href="/portal/admin/email"][aria-current="page"]'), 'menu entry (current)');
       const status = await p.evaluate(() => fetch('/api/v1/email/status').then((r) => r.json()));
       assert(!JSON.stringify(status).match(/pass|user/i), 'status never exposes SMTP user/password');
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -35,7 +35,7 @@ export default async function email(suite, ctx) {
 
   await suite.test('super admin: send test email → outbox row → view in sandboxed iframe + text; kind filter', async () => {
     const p = await ctx.session('super');
-    await ctx.goto(p, '/portal/admin/email.html');
+    await ctx.goto(p, '/portal/admin/email');
     await settled(p);
     // validation: bad address stays client-side
     await p.$eval('#em-test-to', (e) => { e.value = ''; });
@@ -96,7 +96,7 @@ export default async function email(suite, ctx) {
     }
     assert(row, 'password_reset row recorded');
     const p = await ctx.session('super');
-    await ctx.goto(p, '/portal/admin/email.html?kind=password_reset');
+    await ctx.goto(p, '/portal/admin/email?kind=password_reset');
     await settled(p);
     eq(await p.$eval('#em-kind', (s) => s.value), 'password_reset', 'filter restored from the URL');
     await tap(p, `[data-view="${row.id}"]`);
@@ -105,9 +105,9 @@ export default async function email(suite, ctx) {
     if (detail.redacted) {
       assert(await p.$('.modal #em-redacted'), 'redacted notice shown');
     } else if (detail.body_html) {
-      includes(await p.$eval('.modal #em-frame', (f) => f.getAttribute('srcdoc')), 'reset-password.html');
+      includes(await p.$eval('.modal #em-frame', (f) => f.getAttribute('srcdoc')), '/portal/reset-password?token=');
     } else if (detail.body_text) {
-      includes(await textOf(p, '.modal #em-text'), 'reset-password.html');
+      includes(await textOf(p, '.modal #em-text'), '/portal/reset-password?token=');
     }
     noErrors(p, [EXPECTED_HTTP, SANDBOX_BLOCKED]);
     await p.closeAll();
@@ -115,9 +115,9 @@ export default async function email(suite, ctx) {
 
   await suite.test('admin (no settings.manage): no menu entry, page → 403, API → 403', async () => {
     const admin = await ctx.session('admin');
-    assert(!(await admin.$('.sidebar a[href="/portal/admin/email.html"]')), 'no menu entry for admin');
-    await ctx.goto(admin, '/portal/admin/email.html');
-    await admin.waitForFunction(() => location.pathname.endsWith('/403.html'));
+    assert(!(await admin.$('.sidebar a[href="/portal/admin/email"]')), 'no menu entry for admin');
+    await ctx.goto(admin, '/portal/admin/email');
+    await admin.waitForFunction(() => location.pathname.endsWith('/403'));
     const api = await ctx.ApiClient.as(USERS.admin);
     eq((await api.get('/email/outbox')).status, 403, 'outbox API');
     eq((await api.post('/email/test', { to })).status, 403, 'test API');

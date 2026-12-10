@@ -155,18 +155,18 @@ test('connect redirects to Google with state + PKCE (S256), offline access and t
 test('callback: bad state rejected; other users cannot use it; states are single use', async () => {
   const bad = await noFollow(sa, `/youtube/callback?code=good-code&state=${'x'.repeat(43)}`);
   assert.equal(bad.status, 302);
-  assert.equal(bad.headers.get('location'), '/portal/admin/youtube.html?error=invalid_state');
+  assert.equal(bad.headers.get('location'), '/portal/admin/youtube?error=invalid_state');
   const anon = await fetch(`${s.base}/youtube/callback?code=good-code&state=${state}`, { redirect: 'manual' });
   assert.equal(anon.status, 302);
-  assert.match(anon.headers.get('location'), /^\/portal\/login\.html/);
+  assert.match(anon.headers.get('location'), /^\/portal\/login/);
   const asAdmin = await noFollow(admin, `/youtube/callback?code=good-code&state=${state}`);
-  assert.equal(asAdmin.headers.get('location'), '/portal/admin/youtube.html?error=forbidden');
+  assert.equal(asAdmin.headers.get('location'), '/portal/admin/youtube?error=forbidden');
 
   // an expired state is refused (and consumed)
   const r2 = new URL((await sa.get('/youtube/connect?format=json')).data.auth_url);
   s.q.run('UPDATE oauth_states SET expires_at = ?', new Date(Date.now() - 1000).toISOString());
   const expired = await noFollow(sa, `/youtube/callback?code=good-code&state=${r2.searchParams.get('state')}`);
-  assert.equal(expired.headers.get('location'), '/portal/admin/youtube.html?error=invalid_state');
+  assert.equal(expired.headers.get('location'), '/portal/admin/youtube?error=invalid_state');
   assert.equal(s.q.one('SELECT COUNT(*) AS n FROM oauth_states').n, 0);
 });
 
@@ -176,10 +176,10 @@ test('callback with a valid state stores encrypted tokens and the channel', asyn
   mock.challenge = fresh.searchParams.get('code_challenge');
   const ok = await noFollow(sa, `/youtube/callback?code=good-code&state=${state}`);
   assert.equal(ok.status, 302);
-  assert.equal(ok.headers.get('location'), '/portal/admin/youtube.html?connected=1');
+  assert.equal(ok.headers.get('location'), '/portal/admin/youtube?connected=1');
   assert.equal(ok.headers.get('referrer-policy'), 'no-referrer');
   const replay = await noFollow(sa, `/youtube/callback?code=good-code&state=${state}`);
-  assert.equal(replay.headers.get('location'), '/portal/admin/youtube.html?error=invalid_state');
+  assert.equal(replay.headers.get('location'), '/portal/admin/youtube?error=invalid_state');
 
   const st = (await sa.get('/youtube/status')).data;
   assert.equal(st.connected, true);

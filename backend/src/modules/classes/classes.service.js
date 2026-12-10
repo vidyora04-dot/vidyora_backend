@@ -3,10 +3,11 @@ import { ApiError } from '../../utils/ApiError.js';
 import { likeTerm, pageMeta } from '../../utils/pagination.js';
 import { assertBatchAccess, isTeacherScoped } from '../../utils/scope.js';
 import { jitsiRoomUrl } from '../../utils/jitsi.js';
-import { joinInfo } from '../../utils/meeting.js';
+import { joinInfo, classMeetingRow, isAutoJitsi } from '../../utils/meeting.js';
+import * as meetings from '../integrations/meetings.service.js'; // §38 Zoom / Google Meet / Teams meetings
 import { notify, batchStudentIds } from '../notifications/notifications.service.js';
 
-const STUDENT_TIMETABLE = '/portal/student/timetable.html';
+const STUDENT_TIMETABLE = '/portal/student/timetable';
 const fmtWhen = (iso) => new Date(iso).toLocaleString('en-IN', {
   timeZone: 'Asia/Kolkata', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
 }) + ' IST';
@@ -32,7 +33,9 @@ export const CLASS_SELECT = `
 
 export const shapeClass = (r) => {
   const ends = new Date(Date.parse(r.starts_at) + r.duration_min * 60_000).toISOString();
-  return { ...r, is_free: !!r.is_free, ends_at: ends, ...joinInfo(r) }; // v4: join_url + meeting_provider (§22)
+  const info = joinInfo(r); // v4: join_url + meeting_provider (§22); §38: + meeting (provider meeting state)
+  // §38: a provider class's meeting_url is the provider attendee link (null until the meeting exists).
+  return { ...r, is_free: !!r.is_free, ends_at: ends, ...info, ...(info.meeting ? { meeting_url: info.join_url } : {}) };
 };
 
 export function findClass(id) {
@@ -76,14 +79,34 @@ export function list(user, { from, to, batch_id, course_id, status, sort = 'asc'
   return { rows: rows.map(shapeClass), meta: pageMeta({ page, limit }, total) };
 }
 
+/** §38: 400 for "Other link" without a URL, 409 for a provider that is not connected. */
+function assertMeetingChoice(provider, meetingUrl) {
+  if (provider === 'external' && !meetingUrl) {
+    throw ApiError.validation('Enter the meeting link for "Other link"', [{ field: 'meeting_url', message: 'Required for Other link' }]);
+  }
+  if (meetings.isIntegration(provider)) meetings.assertUsable(provider);
+}
+
+/** The class's current "where": a provider key, 'external' (custom link) or 'vidyora_live' (live room / auto Jitsi). */
+function currentPlace(c) {
+  const m = classMeetingRow(c.id);
+  if (m) return m.provider;
+  return c.meeting_url && c.meeting_url.trim() && c.meeting_url.trim() !== '#' && !isAutoJitsi(c.meeting_url) ? 'external' : 'vidyora_live';
+}
+
 export function create(user, d) {
   const b = batchOrThrow(d.batch_id);
   assertBatchAccess(user, b);
   assertBatchOpen(b);
   assertSubject(d.subject_id, b.course_id);
+  const provider = d.meeting_provider;
+  assertMeetingChoice(provider, d.meeting_url);
+  // Provider classes keep an auto Jitsi room as a dormant fallback until the provider meeting exists (§38).
+  const url = provider && provider !== 'external' ? jitsiRoomUrl() : (d.meeting_url || jitsiRoomUrl());
   const res = db.prepare(`INSERT INTO live_classes (batch_id, subject_id, title, starts_at, duration_min, meeting_url, is_free, created_by)
                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(d.batch_id, d.subject_id ?? null, d.title, d.starts_at, d.duration_min, d.meeting_url || jitsiRoomUrl(), d.is_free ? 1 : 0, user.id);
+    .run(d.batch_id, d.subject_id ?? null, d.title, d.starts_at, d.duration_min, url, d.is_free ? 1 : 0, user.id);
+  if (meetings.isIntegration(provider)) meetings.attach(Number(res.lastInsertRowid), provider); // job creates the meeting
   const c = findClass(Number(res.lastInsertRowid));
   notify(batchStudentIds(c.batch_id), {
     type: 'class_scheduled', title: `New class: ${c.title}`,
@@ -104,9 +127,33 @@ export function update(user, id, d) {
     if (d.subject_id === undefined && current.subject_id != null) assertSubject(current.subject_id, courseId);
   }
   if (d.subject_id !== undefined) assertSubject(d.subject_id, courseId);
+  // §38: provider switch (Zoom / Meet / Teams / VIDYORA Live / Other link).
+  d = { ...d };
+  const before = currentPlace(current);
+  const after = d.meeting_provider ?? before;
+  const switching = d.meeting_provider !== undefined && d.meeting_provider !== before;
+  if (switching) {
+    assertMeetingChoice(after, d.meeting_url ?? null);
+    if (meetings.isIntegration(before)) meetings.detach(id); // delete the old provider meeting
+    if (after !== 'external') d.meeting_url = jitsiRoomUrl(); // fresh fallback room; the provider link replaces it once made
+  } else if (meetings.isIntegration(after)) {
+    delete d.meeting_url; // provider classes take their link from the provider
+  } else if (after === 'external' && d.meeting_url === null) {
+    throw ApiError.validation('Enter the meeting link for "Other link"', [{ field: 'meeting_url', message: 'Required for Other link' }]);
+  }
+  delete d.meeting_provider;
   const cols = ['batch_id', 'subject_id', 'title', 'starts_at', 'duration_min', 'meeting_url', 'recording_url', 'is_free', 'status'].filter((k) => d[k] !== undefined);
   const vals = cols.map((k) => (typeof d[k] === 'boolean' ? (d[k] ? 1 : 0) : d[k]));
-  db.prepare(`UPDATE live_classes SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...vals, id);
+  if (cols.length) db.prepare(`UPDATE live_classes SET ${cols.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...vals, id);
+  if (switching && meetings.isIntegration(after)) {
+    meetings.attach(id, after);
+    if ((d.status ?? current.status) === 'cancelled') meetings.cancelled(id);
+  } else if (meetings.isIntegration(after)) {
+    const status = d.status ?? current.status;
+    if (d.status !== undefined && d.status !== current.status && status === 'cancelled') meetings.cancelled(id);
+    else if (d.status !== undefined && current.status === 'cancelled' && status !== 'cancelled') meetings.uncancelled(id);
+    else if (['title', 'starts_at', 'duration_min'].some((k) => d[k] !== undefined && d[k] !== current[k])) meetings.changed(id);
+  }
   const updated = findClass(id);
   if (d.status !== undefined && d.status !== current.status) notifyStatus(updated, d.status);
   return updated;
@@ -118,8 +165,11 @@ export function start(user, id) {
   assertBatchAccess(user, c);
   if (c.status === 'cancelled' || c.status === 'completed') throw ApiError.conflict(`Cannot start a ${c.status} class`);
   if (c.status === 'live') return c;
-  const url = !c.meeting_url || c.meeting_url === '#' ? jitsiRoomUrl() : c.meeting_url;
-  db.prepare("UPDATE live_classes SET status = 'live', meeting_url = ? WHERE id = ?").run(url, id);
+  if (c.meeting) db.prepare("UPDATE live_classes SET status = 'live' WHERE id = ?").run(id); // §38: the provider link stays
+  else {
+    const url = !c.meeting_url || c.meeting_url === '#' ? jitsiRoomUrl() : c.meeting_url;
+    db.prepare("UPDATE live_classes SET status = 'live', meeting_url = ? WHERE id = ?").run(url, id);
+  }
   const updated = findClass(id);
   notifyStatus(updated, 'live');
   return updated;
@@ -141,6 +191,7 @@ export function remove(user, id) {
   if (db.prepare('SELECT 1 FROM class_attendance WHERE class_id = ? LIMIT 1').get(id)) {
     throw ApiError.conflict('This class has attendance records. Cancel it instead of deleting it.');
   }
+  meetings.detach(id); // §38: the provider meeting is deleted by a background job
   db.prepare('DELETE FROM live_classes WHERE id = ?').run(id);
   return c;
 }

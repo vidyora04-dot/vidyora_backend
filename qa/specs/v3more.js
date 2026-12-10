@@ -2,7 +2,7 @@
 //  · assignments: late rule (no-late → Missed + 409, late allowed → "Late" badge), return for rework → student
 //    resubmits with a file → teacher grades → grades CSV content (formula-injection safe)
 //  · tests answers_visibility 'after_close': hidden on the result page until the teacher closes the test
-//  · teacher public profile + avatar → website /teachers.html (no email/phone anywhere on the page)
+//  · teacher public profile + avatar → website /teachers (no email/phone anywhere on the page)
 //  · .ics contents (student: no meeting links; teacher: own classes)
 //  · PWA: manifest + service worker registered/controlling, never caches /api/
 //  · password change ends the other sessions (UI), CSRF rejection of cross-origin writes (API)
@@ -63,7 +63,7 @@ export default async function v3more(suite, ctx) {
   const idOf = async (title) => (await tApi.get(`/assignments?search=${encodeURIComponent(title)}`)).data.find((a) => a.title === title).id;
 
   async function createAssignment(title, { allowLate }) {
-    await ctx.goto(teacher, '/portal/teacher/assignments.html');
+    await ctx.goto(teacher, '/portal/teacher/assignments');
     await settled(teacher);
     await tap(teacher, '[data-action="create"]');
     await fill(teacher, 'title', title);
@@ -92,7 +92,7 @@ export default async function v3more(suite, ctx) {
     await createAssignment(lateOk, { allowLate: true });
     tOk();
 
-    await ctx.goto(student, '/portal/student/assignments.html?tab=missed');
+    await ctx.goto(student, '/portal/student/assignments?tab=missed');
     await settled(student);
     await waitText(student, '#list', noLate);
     const missed = await cardOf(student, noLate);
@@ -102,7 +102,7 @@ export default async function v3more(suite, ctx) {
     const r = await sApi.req('POST', `/student/assignments/${await idOf(noLate)}/submit`, undefined);
     assert([400, 409].includes(r.status), `submit after due without allow_late refused (${r.status})`);
 
-    await ctx.goto(student, '/portal/student/assignments.html');
+    await ctx.goto(student, '/portal/student/assignments');
     await settled(student);
     await waitText(student, '#list', lateOk);
     await student.evaluate((t) => {
@@ -114,7 +114,7 @@ export default async function v3more(suite, ctx) {
     await submitModal(student);
     await waitModalClosed(student);
     await waitToast(student, 'Submitted');
-    await ctx.goto(student, '/portal/student/assignments.html?tab=submitted');
+    await ctx.goto(student, '/portal/student/assignments?tab=submitted');
     await settled(student);
     await waitText(student, '#list', lateOk);
     includes((await cardOf(student, lateOk)).text, 'Late');
@@ -123,7 +123,7 @@ export default async function v3more(suite, ctx) {
 
   await suite.test('teacher returns for rework → student resubmits with a file → teacher grades → CSV', async () => {
     const id = await idOf(lateOk);
-    await ctx.goto(teacher, `/portal/teacher/assignment.html?id=${id}`);
+    await ctx.goto(teacher, `/portal/teacher/assignment?id=${id}`);
     await teacher.waitForSelector('#subs');
     await settled(teacher);
     await waitText(teacher, '#subs', 'Late');
@@ -137,7 +137,7 @@ export default async function v3more(suite, ctx) {
     await waitToast(teacher, 'Returned to the student');
     await waitText(teacher, '#subs', 'Returned for rework');
 
-    await ctx.goto(student, '/portal/student/assignments.html');
+    await ctx.goto(student, '/portal/student/assignments');
     await settled(student);
     await waitText(student, '#list', lateOk);
     const c = await cardOf(student, lateOk);
@@ -156,7 +156,7 @@ export default async function v3more(suite, ctx) {
     await waitToast(student, 'Resubmitted');
     sOk();
 
-    await ctx.goto(teacher, `/portal/teacher/assignment.html?id=${id}`);
+    await ctx.goto(teacher, `/portal/teacher/assignment?id=${id}`);
     await teacher.waitForSelector('#subs');
     await settled(teacher);
     await tap(teacher, '#subs [data-grade]');
@@ -194,13 +194,13 @@ export default async function v3more(suite, ctx) {
     eq((await sApi.post(`/student/tests/${t.id}/start`)).status, 200, 'start');
     eq((await sApi.post(`/student/tests/${t.id}/submit`, { answers: { [q.id]: 1 } })).status, 200, 'submit');
 
-    await ctx.goto(student, `/portal/student/result.html?id=${t.id}`);
+    await ctx.goto(student, `/portal/student/result?id=${t.id}`);
     await settled(student);
     await waitText(student, '#main', 'Answers will be shown after the test closes');
     let body = await textOf(student, '#main');
     assert(!body.includes('Correct answer') && !body.includes('energy per second'), 'no correct answer / explanation before close');
 
-    await ctx.goto(teacher, '/portal/teacher/tests.html');
+    await ctx.goto(teacher, '/portal/teacher/tests');
     await settled(teacher);
     await waitText(teacher, '#list', title);
     await teacher.evaluate((x) => {
@@ -210,7 +210,7 @@ export default async function v3more(suite, ctx) {
     await confirmModal(teacher);
     await waitToast(teacher, 'losed');
 
-    await ctx.goto(student, `/portal/student/result.html?id=${t.id}`);
+    await ctx.goto(student, `/portal/student/result?id=${t.id}`);
     await settled(student);
     await waitText(student, '#main', 'Correct answer');
     body = await textOf(student, '#main');
@@ -220,9 +220,9 @@ export default async function v3more(suite, ctx) {
     tOk();
   });
 
-  await suite.test('teacher avatar + public profile appear on website /teachers.html without email/phone', async () => {
+  await suite.test('teacher avatar + public profile appear on website /teachers without email/phone', async () => {
     const headline = `Mechanics made simple ${stamp}`;
-    await ctx.goto(teacher, '/portal/profile.html');
+    await ctx.goto(teacher, '/portal/profile');
     await settled(teacher);
     await (await teacher.$('#avatar-file')).uploadFile(PNG);
     await teacher.$eval('#avatar-file', (el) => el.dispatchEvent(new Event('change', { bubbles: true })));
@@ -245,7 +245,7 @@ export default async function v3more(suite, ctx) {
     page.on('response', async (res) => {
       if (res.url().includes('/api/')) bodies.push(await res.text().catch(() => ''));
     });
-    await ctx.goto(page, '/teachers.html');
+    await ctx.goto(page, '/teachers');
     await waitText(page, 'body', headline);
     const img = await page.evaluate((name) => {
       const card = [...document.querySelectorAll('.teacher-card')].find((c) => c.textContent.includes(name));
@@ -271,7 +271,7 @@ export default async function v3more(suite, ctx) {
   });
 
   await suite.test('.ics contents: student calendar has no meeting links; teacher calendar has own classes', async () => {
-    await ctx.goto(student, '/portal/student/timetable.html');
+    await ctx.goto(student, '/portal/student/timetable');
     const sHref = await student.$eval('a[href*="calendar.ics"]', (a) => a.getAttribute('href'));
     const s = await pageText(student, sHref);
     eq(s.status, 200);
@@ -279,7 +279,7 @@ export default async function v3more(suite, ctx) {
     includes(s.text, 'BEGIN:VEVENT');
     assert(!/meet\.jit\.si|zoom\.|https?:\/\/(?!localhost|127\.0\.0\.1)[^\s]*meet/i.test(s.text), 'no external meeting links in the student calendar');
     assert(!/@vidyora\.local|@example\.in/.test(s.text), 'no e-mails in the student calendar');
-    await ctx.goto(teacher, '/portal/teacher/classes.html');
+    await ctx.goto(teacher, '/portal/teacher/classes');
     const tHref = await teacher.$eval('a[href*="calendar.ics"]', (a) => a.getAttribute('href'));
     const t = await pageText(teacher, tHref);
     eq(t.status, 200);
@@ -296,7 +296,7 @@ export default async function v3more(suite, ctx) {
     await page.waitForFunction(() => navigator.serviceWorker && navigator.serviceWorker.ready.then(() => true), { timeout: 15000 });
     await page.evaluate(() => navigator.serviceWorker.ready);
     // reload so the page is controlled, then hit a few API-heavy pages
-    for (const p of ['/portal/student/index.html', '/portal/student/assignments.html', '/portal/notifications.html']) {
+    for (const p of ['/portal/student/', '/portal/student/assignments', '/portal/notifications']) {
       await ctx.goto(page, p);
       await settled(page);
     }
@@ -309,7 +309,7 @@ export default async function v3more(suite, ctx) {
     });
     assert(info.scope && info.scope.endsWith('/portal/'), `registered with scope /portal/ (${info.scope})`);
     assert(info.controlled, 'page is controlled by the service worker');
-    assert(info.urls.some((u) => u.includes('/portal/offline.html')), 'offline page precached');
+    assert(info.urls.some((u) => u.includes('/portal/offline')), 'offline page precached');
     const api = info.urls.filter((u) => u.includes('/api/'));
     eq(api.length, 0, `cached API responses: ${api.join(', ')}`);
     noErrors(page, [EXPECTED_HTTP]);
@@ -328,7 +328,7 @@ export default async function v3more(suite, ctx) {
   await suite.test('password change in one browser signs out the other sessions; old password fails', async () => {
     const a = await ctx.session(qa.email, { password: pw1 });
     const b = await ctx.session(qa.email, { password: pw1 });
-    await ctx.goto(a, '/portal/profile.html');
+    await ctx.goto(a, '/portal/profile');
     await settled(a);
     await fill(a, 'current_password', pw1, '#password-form');
     await fill(a, 'new_password', pw2, '#password-form');
@@ -336,11 +336,11 @@ export default async function v3more(suite, ctx) {
     await a.$eval('#password-form [type="submit"]', (x) => x.click());
     await waitToast(a, 'signed out on your other devices');
     // this browser keeps working
-    await ctx.goto(a, '/portal/student/index.html');
+    await ctx.goto(a, '/portal/student/');
     assert(new URL(a.url()).pathname.startsWith('/portal/student/'), `session A still signed in (${a.url()})`);
     // the other browser is sent to login on its next page
-    await b.goto(ctx.url('/portal/student/assignments.html'), { waitUntil: 'networkidle0' });
-    await b.waitForFunction(() => location.pathname.endsWith('/login.html'), { timeout: 10000 });
+    await b.goto(ctx.url('/portal/student/assignments'), { waitUntil: 'networkidle0' });
+    await b.waitForFunction(() => location.pathname.endsWith('/login'), { timeout: 10000 });
     const old = await new ctx.ApiClient().post('/auth/login', { email: qa.email, password: pw1 });
     eq(old.status, 401, 'old password refused');
     noErrors(a, [EXPECTED_HTTP]);
@@ -371,7 +371,7 @@ export default async function v3more(suite, ctx) {
 
   await suite.test('"Download my data" export: own data only, no password hash', async () => {
     const page = await ctx.session(qa.email, { password: pw2 });
-    await ctx.goto(page, '/portal/profile.html');
+    await ctx.goto(page, '/portal/profile');
     await settled(page);
     const href = await page.$eval('a[href*="/auth/me/export"]', (a) => a.getAttribute('href'));
     const r = await pageText(page, href);
@@ -389,7 +389,7 @@ export default async function v3more(suite, ctx) {
 
   await suite.test('deleting a batch with students is refused (409) and the UI offers "Mark as completed"', async () => {
     const admin = await ctx.session('admin');
-    await ctx.goto(admin, '/portal/admin/batches.html');
+    await ctx.goto(admin, '/portal/admin/batches');
     await settled(admin);
     await search(admin, 'input[type="search"]', shared.name);
     await admin.evaluate((name) => {
@@ -409,7 +409,7 @@ export default async function v3more(suite, ctx) {
 
   await suite.test('admin anonymizes a student from the users page: PII gone, login refused, records kept', async () => {
     const admin = await ctx.session('super'); // users.delete is a super-admin permission
-    await ctx.goto(admin, '/portal/admin/users.html');
+    await ctx.goto(admin, '/portal/admin/users');
     await settled(admin);
     await search(admin, '#u-search', qa.email);
     await waitText(admin, '#list', qa.name);

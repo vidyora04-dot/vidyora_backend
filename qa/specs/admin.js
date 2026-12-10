@@ -24,7 +24,7 @@ export default async function admin(suite, ctx) {
   S.qaStudent = { name: 'Qa Admin Student', email: `qa.admin.student.${stamp}@example.in`, password: 'QaAdmin#2026' };
 
   await suite.test('dashboard tiles match the API counts', async () => {
-    await ctx.goto(page, '/portal/admin/index.html');
+    await ctx.goto(page, '/portal/admin/');
     await page.waitForSelector('.stats .stat');
     const counts = (await api.get('/dashboard/admin')).data.counts;
     const tiles = await page.$$eval('.stats .stat', (els) => Object.fromEntries(els.map((e) => [e.querySelector('.stat__label').textContent.trim(), e.querySelector('.stat__value').textContent.trim()])));
@@ -41,7 +41,7 @@ export default async function admin(suite, ctx) {
   });
 
   await suite.test('users: create student, search, edit', async () => {
-    await ctx.goto(page, '/portal/admin/users.html');
+    await ctx.goto(page, '/portal/admin/users');
     await settled(page);
     await tap(page, '[data-action="create"]');
     await fill(page, 'name', S.qaStudent.name);
@@ -146,7 +146,7 @@ export default async function admin(suite, ctx) {
     await tap(page, '.modal .modal__footer [data-close]');
     await waitModalClosed(page);
     // teacher tab "View" drawer
-    await ctx.goto(page, '/portal/admin/users.html?tab=teacher');
+    await ctx.goto(page, '/portal/admin/users?tab=teacher');
     await settled(page);
     await clickInRow(page, 'teacher@vidyora.local', '[data-action="view"]');
     await waitText(page, '.modal', 'Dr. Anil Verma');
@@ -156,7 +156,7 @@ export default async function admin(suite, ctx) {
   });
 
   await suite.test('courses: create, edit, subjects add/delete, toggle visibility, delete', async () => {
-    await ctx.goto(page, '/portal/admin/courses.html');
+    await ctx.goto(page, '/portal/admin/courses');
     await settled(page);
     await tap(page, '[data-action="create"]');
     await fill(page, 'title', S.course.title);
@@ -220,7 +220,7 @@ export default async function admin(suite, ctx) {
 
   await suite.test('batches: create, edit, enrol up to 6 → BATCH_FULL, remove, progress tab', async () => {
     const teacher = (await api.get('/users?role=teacher&search=teacher@vidyora.local')).data[0];
-    await ctx.goto(page, '/portal/admin/batches.html');
+    await ctx.goto(page, '/portal/admin/batches');
     await settled(page);
     await tap(page, '[data-action="create"]');
     await fill(page, 'name', S.batch.name);
@@ -293,7 +293,7 @@ export default async function admin(suite, ctx) {
   await suite.test('classes: schedule (auto Jitsi link), start, attendance save, end', async () => {
     // v2 Jitsi path: switch the v4 meeting provider to Jitsi (VIDYORA Live itself is covered by specs/live.js).
     eq((await (await ctx.ApiClient.as('superadmin@vidyora.local')).put('/settings/media', { meeting_provider: 'jitsi' })).status, 200, 'provider → jitsi');
-    await ctx.goto(page, '/portal/admin/classes.html');
+    await ctx.goto(page, '/portal/admin/classes');
     await settled(page);
     const schedule = async (title, startsMs, dur = 60) => {
       await tap(page, '[data-action="create"]');
@@ -355,7 +355,7 @@ export default async function admin(suite, ctx) {
   });
 
   await suite.test('materials: add link, upload PDF, open + download it', async () => {
-    await ctx.goto(page, '/portal/admin/materials.html');
+    await ctx.goto(page, '/portal/admin/materials');
     await settled(page);
     await tap(page, '[data-action="create-link"]');
     await fill(page, 'title', `QA Link ${stamp}`);
@@ -409,7 +409,7 @@ export default async function admin(suite, ctx) {
     const pub = async (body) => fetch(ctx.url('/api/v1/public/enquiries'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     await pub({ name: `QA Lead ${stamp}`, phone: '9898989898', type: 'demo', course_interest: 'JEE Main & Advanced' });
     await pub({ name: `QA Convert ${stamp}`, phone: '9797979797', type: 'contact', message: 'Please enrol me' });
-    await ctx.goto(page, '/portal/admin/enquiries.html');
+    await ctx.goto(page, '/portal/admin/enquiries');
     await settled(page);
     await search(page, '#e-search', `QA Lead ${stamp}`);
     await clickInRow(page, `QA Lead ${stamp}`, '[data-action="open"]');
@@ -448,7 +448,7 @@ export default async function admin(suite, ctx) {
   });
 
   await suite.test('announcement broadcast → appears in student bell', async () => {
-    await ctx.goto(page, '/portal/admin/announcements.html');
+    await ctx.goto(page, '/portal/admin/announcements');
     await page.waitForSelector('#an-form');
     const title = `QA Broadcast ${stamp}`;
     await fill(page, 'audience', 'all_students', '#an-form');
@@ -457,7 +457,7 @@ export default async function admin(suite, ctx) {
     await fill(page, 'link', 'javascript:alert(1)', '#an-form');
     await tap(page, '#an-form [type="submit"]');
     await waitText(page, '#an-form .field__error', 'path');
-    await fill(page, 'link', '/portal/student/timetable.html', '#an-form');
+    await fill(page, 'link', '/portal/student/timetable', '#an-form');
     await waitText(page, '#preview', title);
     await tap(page, '#an-form [type="submit"]');
     await waitToast(page, 'Announcement sent to');
@@ -472,7 +472,7 @@ export default async function admin(suite, ctx) {
   });
 
   await suite.test('reports page renders charts and switches period', async () => {
-    await ctx.goto(page, '/portal/admin/reports.html');
+    await ctx.goto(page, '/portal/admin/reports');
     await page.waitForSelector('[data-days]');
     await settled(page);
     await page.waitForFunction(() => document.querySelectorAll('#main svg rect, #main svg path, #main .hbar, #main .ring').length > 5);
@@ -490,7 +490,7 @@ export default async function admin(suite, ctx) {
 
   await suite.test('super admin can delete a user (admin cannot)', async () => {
     const sa = await ctx.session('super');
-    await ctx.goto(sa, '/portal/admin/users.html');
+    await ctx.goto(sa, '/portal/admin/users');
     await settled(sa);
     await tap(sa, '[data-action="create"]');
     await fill(sa, 'name', 'QA Delete Me');

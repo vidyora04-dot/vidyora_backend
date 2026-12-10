@@ -89,7 +89,7 @@ export default async function live(suite, ctx) {
       assert(r.status === 201 || r.status === 200, `create class ${r.status} ${JSON.stringify(r.body)}`);
       S.cls = r.body.data;
       assert(S.cls.meeting_provider === 'vidyora_live', `provider ${S.cls.meeting_provider}`);
-      includes(S.cls.join_url, `/portal/live.html?class=${S.cls.id}`);
+      includes(S.cls.join_url, `/portal/live?class=${S.cls.id}`);
       const me = (await call(student, 'GET', '/api/v1/auth/me')).body.data;
       S.studentId = me.id;
       S.studentName = me.name;
@@ -101,7 +101,7 @@ export default async function live(suite, ctx) {
       await p.evaluateOnNewDocument(() => {
         navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
       });
-      await ctx.goto(p, `/portal/live.html?class=${S.cls.id}`);
+      await ctx.goto(p, `/portal/live?class=${S.cls.id}`);
       await waitText(p, '#pre-error', 'blocked');
       await waitText(p, '#pre-join-bare', 'without camera');
       assert(await p.$eval('#pre-mic', (b) => b.disabled), 'mic toggle should be disabled without a device');
@@ -111,11 +111,11 @@ export default async function live(suite, ctx) {
     });
 
     await suite.test('teacher: Start on the classes page marks the class live and opens the live room (pre-join preview)', async () => {
-      await ctx.goto(teacher, '/portal/teacher/classes.html');
+      await ctx.goto(teacher, '/portal/teacher/classes');
       await teacher.waitForSelector(`[data-action="start"][data-id="${S.cls.id}"]`);
       await teacher.click(`[data-action="start"][data-id="${S.cls.id}"]`);
       await Promise.all([teacher.waitForNavigation({ waitUntil: 'domcontentloaded' }), confirmModal(teacher)]);
-      includes(teacher.url(), `/portal/live.html?class=${S.cls.id}`);
+      includes(teacher.url(), `/portal/live?class=${S.cls.id}`);
       await teacher.waitForSelector('#pre-video');
       await assertPlaying(teacher, '#pre-video', 'teacher preview');
       const camOpts = await teacher.$$eval('#pre-cam-select option', (o) => o.length);
@@ -126,10 +126,10 @@ export default async function live(suite, ctx) {
     });
 
     await suite.test('student: Join from the timetable opens the live room in the same tab; both see each other’s video', async () => {
-      await ctx.goto(student, '/portal/student/timetable.html');
+      await ctx.goto(student, '/portal/student/timetable');
       await student.waitForSelector(`[data-join-class="${S.cls.id}"][data-live="1"]`);
       await Promise.all([student.waitForNavigation({ waitUntil: 'domcontentloaded' }), student.click(`[data-join-class="${S.cls.id}"]`)]);
-      includes(student.url(), `/portal/live.html?class=${S.cls.id}`);
+      includes(student.url(), `/portal/live?class=${S.cls.id}`);
       await student.waitForSelector('#pre-join');
       await assertPlaying(student, '#pre-video', 'student preview');
       await student.click('#pre-join');
@@ -241,10 +241,10 @@ export default async function live(suite, ctx) {
       await student.waitForSelector('#lv-rec', { hidden: true });
     });
 
-    await suite.test('student plays the recording in recording.html (video duration > 0)', async () => {
+    await suite.test('student plays the recording in recording player (video duration > 0)', async () => {
       const p = await (await student.browserContext()).newPage();
       trackPage(p);
-      await ctx.goto(p, `/portal/recording.html?id=${S.recId}`);
+      await ctx.goto(p, `/portal/recording?id=${S.recId}`);
       await p.waitForSelector('#rec-video');
       await p.waitForFunction(() => { const v = document.querySelector('#rec-video'); return v && v.readyState >= 1 && v.duration > 0; }, { timeout: 20000 });
       const info = await p.$eval('#rec-video', (v) => ({ w: v.videoWidth, h: v.videoHeight, d: v.duration }));

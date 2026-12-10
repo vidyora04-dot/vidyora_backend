@@ -76,7 +76,7 @@ test('forgot → reset password flow (single use, hashed, expiring)', async () =
   const r = await c.post('/auth/forgot-password', { email: 'ananya.reddy@example.in' });
   assert.equal(r.status, 200);
   assert.equal(r.data.sent, true);
-  assert.match(r.data.dev_reset_url, /^\/portal\/reset-password\.html\?token=/);
+  assert.match(r.data.dev_reset_url, /^\/portal\/reset-password\?token=/);
   const token = decodeURIComponent(r.data.dev_reset_url.split('token=')[1]);
 
   // stored hashed, never in plain text

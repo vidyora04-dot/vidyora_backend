@@ -8,7 +8,10 @@ import { migrateV3 } from './migrate-v3.js';
 import { migrateV4 } from './migrate-v4.js';
 import { migrateV5 } from './migrate-v5.js';
 import { migrateV6 } from './migrate-v6.js';
+import { migrateCleanUrls } from './migrate-clean-urls.js';
 import { migrateSecurity } from './migrate-security.js';
+import { migrateIntegrations } from './migrate-integrations.js';
+import { migrateCurriculum } from './migrate-curriculum.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -93,6 +96,9 @@ export function migrate() {
   migrateV5(); // v5 email_outbox (src/db/migrate-v5.js)
   migrateSecurity(); // §35 2FA + sessions tables (src/db/migrate-security.js)
   migrateV6(); // v6 §34 performance indexes, health probe, shared rate limits, user_version (src/db/migrate-v6.js)
+  migrateCleanUrls(); // §37 stored /portal/….html links → clean URLs (src/db/migrate-clean-urls.js)
+  migrateIntegrations(); // §38 meeting integrations: provider credentials, class meetings, recording imports
+  migrateCurriculum(); // §39 course builder: course fields, modules, lessons, lesson progress (src/db/migrate-curriculum.js)
 
   transaction(() => {
     const insRole = db.prepare('INSERT OR IGNORE INTO roles (key, name, description, is_system) VALUES (?, ?, ?, 1)');

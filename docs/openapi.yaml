@@ -57,6 +57,10 @@ tags:
   - name: recordings
   - name: youtube
   - name: email
+  - name: curriculum
+    description: "§39 course builder, course player, lesson progress, public outline"
+  - name: integrations
+    description: "§38 Zoom / Google Meet / Microsoft Teams meetings and recording imports"
   - name: security
     description: "§35 two-step verification (TOTP), sessions, 2FA policy"
 paths:
@@ -5693,6 +5697,1294 @@ paths:
           "$ref": "#/components/responses/Forbidden"
         "503":
           "$ref": "#/components/responses/Overloaded"
+  "/public/courses/{slug}/curriculum":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Public curriculum outline (published lessons only)"
+      operationId: getPublicCurriculum
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/public/courses/{slug}/cover":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Public course cover image"
+      operationId: getPublicCourseCover
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 120
+      responses:
+        "200":
+          description: OK.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/public/lessons/{id}":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Playable free-preview lesson (YouTube, text or public notes)"
+      operationId: getPublicLesson
+      security: []
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/public/lessons/{id}/file":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Public preview material file"
+      operationId: getPublicLessonFile
+      security: []
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/builder/courses":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Courses the caller may edit in the course builder"
+      operationId: listBuilderCourses
+      x-permission: "courses.manage | curriculum.edit"
+      parameters:
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, published, archived]
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/curriculum":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Curriculum tree (modules → lessons), totals, publish issues"
+      operationId: getCurriculum
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/curriculum/order":
+    put:
+      tags:
+        - curriculum
+      summary: "§39 Reorder modules and lessons (full order; lessons may move between modules)"
+      operationId: reorderCurriculum
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{modules:[{id, lessons:[lesson ids]}]} — every module and lesson of the course exactly once"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/curriculum/sources":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Picker items of the course (recordings, materials, tests, assignments, classes) in the caller scope"
+      operationId: listCurriculumSources
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [recording, material, test, assignment, class]
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/publish":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Publish a course (needs ≥1 module with ≥1 published lesson; 409 with details otherwise)"
+      operationId: publishCourse
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/unpublish":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Unpublish a course (back to draft)"
+      operationId: unpublishCourse
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/archive":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Archive a course (hidden publicly; enrolled students keep access)"
+      operationId: archiveCourse
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/duplicate":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Duplicate a course as a draft (modules, lessons, cover, uploaded videos)"
+      operationId: duplicateCourse
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{title?}"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/cover":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Course cover image (staff, or anyone for a public course)"
+      operationId: getCourseCover
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    put:
+      tags:
+        - curriculum
+      summary: "§39 Upload / replace the course cover (png/jpg/jpeg/webp ≤ 5 MB)"
+      operationId: putCourseCover
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              description: "field cover (file)"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - curriculum
+      summary: "§39 Remove the course cover"
+      operationId: deleteCourseCover
+      x-permission: "courses.manage"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/courses/{id}/modules":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Add a module (chapter)"
+      operationId: createCourseModule
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{title, description?, subject_id?}"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/modules/{id}":
+    patch:
+      tags:
+        - curriculum
+      summary: "§39 Update a module"
+      operationId: updateCourseModule
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{title?, description?, subject_id?}"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - curriculum
+      summary: "§39 Delete a module with its lessons"
+      operationId: deleteCourseModule
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/modules/{id}/lessons":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Add a lesson (JSON, or multipart with an mp4 in field video)"
+      operationId: createLesson
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{title, type: video|notes|live_class|test|assignment|text, status?, is_preview?, duration_min?, recording_id?, youtube_url?, material_id?, class_id?, test_id?, assignment_id?, body?, public_file?}"
+          multipart/form-data:
+            schema:
+              type: object
+              description: "same fields + video (mp4)"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/lessons/{id}":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Lesson (staff view)"
+      operationId: getLesson
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    patch:
+      tags:
+        - curriculum
+      summary: "§39 Update a lesson (JSON or multipart; remove_video:true drops an upload)"
+      operationId: updateLesson
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "same fields as create (all optional) + remove_video?"
+          multipart/form-data:
+            schema:
+              type: object
+              description: "same fields + video (mp4)"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+    delete:
+      tags:
+        - curriculum
+      summary: "§39 Delete a lesson"
+      operationId: deleteLesson
+      x-permission: "courses.manage | curriculum.edit (+ course scope)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/student/learning":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 My courses with curriculum progress and resume lesson"
+      operationId: listMyLearning
+      x-permission: "student.self"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/learn/courses/{id}":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Course player (enrolled students; editors get preview:true)"
+      operationId: getLearnCourse
+      x-permission: "student.self (enrolled) | editor scope"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/learn/lessons/{id}":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Lesson content for the player (marks last viewed for students)"
+      operationId: getLearnLesson
+      x-permission: "student.self (enrolled) | editor scope"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/learn/lessons/{id}/file":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Stream the lesson video / notes file (HTTP Range)"
+      operationId: getLearnLessonFile
+      x-permission: "student.self (enrolled) | editor scope"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+        - name: download
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/learn/lessons/{id}/progress":
+    post:
+      tags:
+        - curriculum
+      summary: "§39 Record lesson progress (auto-complete at 90 % watched; completed true/false)"
+      operationId: recordLessonProgress
+      x-permission: "student.self (enrolled)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "{position_seconds?, duration_seconds?, watched_seconds?, completed?}"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/batches/{id}/curriculum-progress":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 Per-student curriculum progress of a batch (no contact details)"
+      operationId: getBatchCurriculumProgress
+      x-permission: "batches.read (teachers: own batches)"
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/exports/curriculum-progress.csv":
+    get:
+      tags:
+        - curriculum
+      summary: "§39 CSV of a batch curriculum progress"
+      operationId: exportCurriculumProgress
+      x-permission: "reports.export | batches.read (teachers: own batches)"
+      parameters:
+        - name: batch_id
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: OK.
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations:
+    get:
+      tags:
+        - integrations
+      summary: "Meeting integrations overview (status of Zoom, Google Meet, Teams; settings; redirect + webhook URLs)"
+      operationId: getIntegrations
+      description: "Secrets are never returned: only has_client_secret / has_webhook_secret flags."
+      x-permission: settings.manage
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations/available:
+    get:
+      tags:
+        - integrations
+      summary: "Where a class can happen (class form choices) with connected flags"
+      operationId: getMeetingProvidersAvailable
+      x-permission: classes.read
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations/settings:
+    put:
+      tags:
+        - integrations
+      summary: "Recording import settings (auto import, auto YouTube privacy)"
+      operationId: updateIntegrationSettings
+      x-permission: settings.manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/IntegrationSettings"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations/google_meet/connect:
+    get:
+      tags:
+        - integrations
+      summary: "Begin Google OAuth (state + PKCE) for Google Meet"
+      operationId: connectGoogleMeet
+      x-permission: settings.manage
+      parameters:
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - json
+              - redirect
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "302":
+          description: "Redirect to the Google consent screen."
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations/google_meet/callback:
+    get:
+      tags:
+        - integrations
+      summary: "Google OAuth callback (browser navigation)"
+      operationId: googleMeetOAuthCallback
+      description: "Always 302: /portal/admin/integrations?connected=google_meet or ?error=<reason>; login redirect when unauthenticated."
+      x-permission: settings.manage
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 2000
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+      responses:
+        "302":
+          description: Redirect to the portal integrations page (or login).
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  /integrations/zoom/webhook:
+    post:
+      tags:
+        - integrations
+      summary: "Zoom webhook (signature-verified): endpoint.url_validation, recording.completed"
+      operationId: zoomWebhook
+      security: []
+      description: "x-zm-signature = v0=HMAC-SHA256(secret, v0:{x-zm-request-timestamp}:{raw body}); timestamp within 300 s. url_validation answers the bare {plainToken, encryptedToken}."
+      parameters:
+        - name: x-zm-signature
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: x-zm-request-timestamp
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Received (or the URL validation answer).
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/integrations/{provider}":
+    get:
+      tags:
+        - integrations
+      summary: "Status of one provider"
+      operationId: getIntegration
+      x-permission: settings.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - zoom
+              - google_meet
+              - teams
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/integrations/{provider}/config":
+    put:
+      tags:
+        - integrations
+      summary: "Save provider credentials (secrets write-only, encrypted at rest)"
+      operationId: setIntegrationConfig
+      x-permission: settings.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - zoom
+              - google_meet
+              - teams
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/IntegrationConfig"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/integrations/{provider}/test":
+    post:
+      tags:
+        - integrations
+      summary: "Test the connection ({ok, message}); success connects Zoom/Teams"
+      operationId: testIntegration
+      x-permission: settings.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - zoom
+              - google_meet
+              - teams
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/integrations/{provider}/disconnect":
+    post:
+      tags:
+        - integrations
+      summary: "Disconnect (Google: revoke tokens; Zoom/Teams: drop secrets)"
+      operationId: disconnectIntegration
+      x-permission: settings.manage
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - zoom
+              - google_meet
+              - teams
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/meeting":
+    get:
+      tags:
+        - integrations
+      summary: "Provider meeting state of a class"
+      operationId: getClassMeeting
+      x-permission: classes.read
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/meeting/retry":
+    post:
+      tags:
+        - integrations
+      summary: "Retry a pending/failed meeting sync now"
+      operationId: retryClassMeeting
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/meeting/host":
+    get:
+      tags:
+        - integrations
+      summary: "Host link (Zoom: fresh start_url, never stored; Meet/Teams: meeting link)"
+      operationId: getClassMeetingHostLink
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/meeting/recording/check":
+    post:
+      tags:
+        - integrations
+      summary: "Look for the cloud recording now (import)"
+      operationId: checkClassMeetingRecording
+      x-permission: classes.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "409":
+          "$ref": "#/components/responses/Conflict"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
+  "/classes/{id}/meeting/participants":
+    get:
+      tags:
+        - integrations
+      summary: "Provider participant report matched to batch students (attendance assist)"
+      operationId: getClassMeetingParticipants
+      x-permission: attendance.manage
+      parameters:
+        - "$ref": "#/components/parameters/Id"
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Success"
+        "400":
+          "$ref": "#/components/responses/ValidationError"
+        "401":
+          "$ref": "#/components/responses/Unauthenticated"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
+        "503":
+          "$ref": "#/components/responses/Overloaded"
 components:
   securitySchemes:
     metricsToken:
@@ -5813,6 +7105,40 @@ components:
           schema:
             "$ref": "#/components/schemas/ErrorBody"
   schemas:
+    IntegrationSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        auto_import_recordings:
+          type: boolean
+        auto_youtube_privacy:
+          type: string
+          enum:
+            - "off"
+            - private
+            - unlisted
+    IntegrationConfig:
+      type: object
+      description: "zoom {account_id, client_id, client_secret?, host_user, webhook_secret?|null}; google_meet {client_id, client_secret?}; teams {tenant_id, client_id, client_secret?, organizer}. Strict per provider."
+      properties:
+        account_id:
+          type: string
+        tenant_id:
+          type: string
+        client_id:
+          type: string
+        client_secret:
+          type: string
+          writeOnly: true
+        host_user:
+          type: string
+        organizer:
+          type: string
+        webhook_secret:
+          type:
+            - string
+            - "null"
+          writeOnly: true
     ErrorBody:
       type: object
       required:
@@ -6272,6 +7598,35 @@ components:
           type: boolean
           description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
           default: true
+        overview:
+          type: string
+          maxLength: 10000
+          description: "§39 course overview"
+        outcomes:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+          description: "§39 what you'll learn"
+        requirements:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        language:
+          type: string
+          maxLength: 40
+        fee_text:
+          type: string
+          maxLength: 120
+          description: "§39 fee display text (no payments)"
+        status:
+          type: string
+          enum: [draft, published]
+          default: published
+          description: "§39 the course builder creates drafts"
     UpdateCourse:
       type: object
       properties:
@@ -6311,6 +7666,30 @@ components:
         is_active:
           type: boolean
           description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
+        overview:
+          type: string
+          maxLength: 10000
+          description: "§39 course overview"
+        outcomes:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+          description: "§39 what you'll learn"
+        requirements:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 200
+        language:
+          type: string
+          maxLength: 40
+        fee_text:
+          type: string
+          maxLength: 120
+          description: "§39 fee display text (no payments)"
       description: "At least one field must be provided (otherwise 400 \"Nothing to update\")."
     Subject:
       type: object
@@ -6443,6 +7822,15 @@ components:
             - "null"
           maxLength: 2000
           description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        meeting_provider:
+          type: string
+          enum:
+            - vidyora_live
+            - zoom
+            - google_meet
+            - teams
+            - external
+          description: "§38 where the class happens (omitted = previous behaviour). Zoom/Meet/Teams must be connected (409); external needs meeting_url."
         is_free:
           type: boolean
           description: "Also accepts \"true\"/\"false\"/\"1\"/\"0\" (and 1/0)."
@@ -6476,6 +7864,15 @@ components:
             - "null"
           maxLength: 2000
           description: "http(s):// URL, site-relative \"/...\" path or \"#\" placeholder."
+        meeting_provider:
+          type: string
+          enum:
+            - vidyora_live
+            - zoom
+            - google_meet
+            - teams
+            - external
+          description: "§38 where the class happens (omitted = previous behaviour). Zoom/Meet/Teams must be connected (409); external needs meeting_url."
         recording_url:
           type:
             - string

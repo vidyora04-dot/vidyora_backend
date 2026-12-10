@@ -39,7 +39,7 @@ export default async function v3(suite, ctx) {
   const sOk = () => noErrors(student, [EXPECTED_HTTP]);
 
   await suite.test('teacher creates an assignment with an attachment and publishes it', async () => {
-    await ctx.goto(teacher, '/portal/teacher/assignments.html');
+    await ctx.goto(teacher, '/portal/teacher/assignments');
     await settled(teacher);
     await tap(teacher, '[data-action="create"]');
     await fill(teacher, 'title', title);
@@ -65,7 +65,7 @@ export default async function v3(suite, ctx) {
   });
 
   await suite.test('student submits text + file (drag-drop picker, progress) and sees it as submitted', async () => {
-    await ctx.goto(student, '/portal/student/assignments.html');
+    await ctx.goto(student, '/portal/student/assignments');
     await settled(student);
     await waitText(student, '#list', title);
     includes(await textOf(student, '#list'), 'Due in');
@@ -90,11 +90,11 @@ export default async function v3(suite, ctx) {
   });
 
   await suite.test('teacher grades the submission; grades CSV exports', async () => {
-    await ctx.goto(teacher, '/portal/teacher/assignments.html');
+    await ctx.goto(teacher, '/portal/teacher/assignments');
     await settled(teacher);
     await teacher.evaluate((t) => {
       const row = [...document.querySelectorAll('#list tr')].find((r) => r.textContent.includes(t));
-      row.querySelector('a[href*="assignment.html?id="]').click();
+      row.querySelector('a[href*="assignment?id="]').click();
     }, title);
     await teacher.waitForSelector('#subs');
     await settled(teacher);
@@ -115,7 +115,7 @@ export default async function v3(suite, ctx) {
   });
 
   await suite.test('student sees marks and feedback under Graded', async () => {
-    await ctx.goto(student, '/portal/student/assignments.html?tab=graded');
+    await ctx.goto(student, '/portal/student/assignments?tab=graded');
     await settled(student);
     await waitText(student, '#list', title);
     const t = await textOf(student, '#list');
@@ -126,7 +126,7 @@ export default async function v3(suite, ctx) {
 
   await suite.test('doubt with an image → teacher answers with a PDF → student sees both', async () => {
     const q = `Why does the block slow down on the ramp? (${stamp})`;
-    await ctx.goto(student, '/portal/student/doubts.html');
+    await ctx.goto(student, '/portal/student/doubts');
     await student.waitForSelector('#ask-form');
     await settled(student);
     await fill(student, 'course_id', String(shared.course_id), '#ask-form');
@@ -138,7 +138,7 @@ export default async function v3(suite, ctx) {
     await waitText(student, '#list', q);
     await student.waitForSelector('#list .doubt__files img');
 
-    await ctx.goto(teacher, '/portal/teacher/doubts.html');
+    await ctx.goto(teacher, '/portal/teacher/doubts');
     await settled(teacher);
     await waitText(teacher, '#list', q);
     await teacher.evaluate((text) => {
@@ -151,7 +151,7 @@ export default async function v3(suite, ctx) {
     await teacher.$eval('[data-qa-target] [type="submit"]', (b) => b.click());
     await waitToast(teacher, 'Answer posted');
 
-    await ctx.goto(student, '/portal/student/doubts.html');
+    await ctx.goto(student, '/portal/student/doubts');
     await settled(student);
     await waitText(student, '#list', 'Friction acts opposite');
     const link = await student.evaluate((text) => {
@@ -167,24 +167,24 @@ export default async function v3(suite, ctx) {
   await suite.test('AI assistant shows the disabled state when no key is configured', async () => {
     const st = (await sApi.get('/ai/status')).data;
     if (st && st.enabled) { console.log('      (AI enabled on this server — disabled-state check skipped)'); return; }
-    await ctx.goto(student, '/portal/ai.html');
+    await ctx.goto(student, '/portal/ai');
     await settled(student);
     await waitText(student, '#main', 'AI assistant is not switched on yet');
     const disabled = await student.$eval('#main textarea', (t) => t.disabled).catch(() => true);
     assert(disabled, 'composer disabled');
-    await ctx.goto(student, '/portal/student/doubts.html');
+    await ctx.goto(student, '/portal/student/doubts');
     await settled(student);
     await waitText(student, '#main', 'AI assistant is not switched on yet');
     noErrors(student, [EXPECTED_HTTP, EXPECTED_503]);
   });
 
   await suite.test('calendar (.ics) links on student timetable and teacher classes', async () => {
-    await ctx.goto(student, '/portal/student/timetable.html');
+    await ctx.goto(student, '/portal/student/timetable');
     const sHref = await student.$eval('a[href*="calendar.ics"]', (a) => a.getAttribute('href'));
     const r1 = await pageFetch(student, sHref);
     eqStatus(r1, 200, 'student ics');
     assert(/text\/calendar/.test(r1.type), `ics type ${r1.type}`);
-    await ctx.goto(teacher, '/portal/teacher/classes.html');
+    await ctx.goto(teacher, '/portal/teacher/classes');
     const tHref = await teacher.$eval('a[href*="calendar.ics"]', (a) => a.getAttribute('href'));
     eqStatus(await pageFetch(teacher, tHref), 200, 'teacher ics');
     sOk();
@@ -192,7 +192,7 @@ export default async function v3(suite, ctx) {
   });
 
   await suite.test('avatar upload shows in the top bar, then remove falls back to initials', async () => {
-    await ctx.goto(student, '/portal/profile.html');
+    await ctx.goto(student, '/portal/profile');
     await settled(student);
     const input = await student.$('#avatar-file');
     assert(input, 'avatar file input on profile');
@@ -200,9 +200,9 @@ export default async function v3(suite, ctx) {
     await student.$eval('#avatar-file', (el) => el.dispatchEvent(new Event('change', { bubbles: true })));
     await student.waitForSelector('.topbar .avatar img.avatar__img', { timeout: 10000 });
     await waitToast(student, 'hoto');
-    await ctx.goto(student, '/portal/student/index.html');
+    await ctx.goto(student, '/portal/student/');
     await student.waitForSelector('.topbar .avatar img.avatar__img');
-    await ctx.goto(student, '/portal/profile.html');
+    await ctx.goto(student, '/portal/profile');
     await settled(student);
     await tap(student, '[data-avatar-remove]');
     if (await student.$('.modal [data-confirm]')) await confirmModal(student);

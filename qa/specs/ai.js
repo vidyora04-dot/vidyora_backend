@@ -79,7 +79,7 @@ export default async function ai(suite, ctx0) {
     const allowed = [EXPECTED_HTTP, EXPECTED_429, EXPECTED_503];
 
     await suite.test('student asks a question: streamed answer renders progressively, labelled AI-generated, escaped', async () => {
-      await ctx.goto(student, '/portal/ai.html');
+      await ctx.goto(student, '/portal/ai');
       await student.waitForSelector('#ai-input');
       await student.waitForSelector('#ai-course');
       await student.select('#ai-course', String(shared.course_id));
@@ -126,7 +126,7 @@ export default async function ai(suite, ctx0) {
       await waitToast(student, 'Sent to your teacher');
       await waitText(student, '.ai-msg--ai', 'Sent to your teacher');
       const teacher = await ctx.session('teacher');
-      await ctx.goto(teacher, '/portal/teacher/doubts.html');
+      await ctx.goto(teacher, '/portal/teacher/doubts');
       await settled(teacher);
       await waitText(teacher, '#list', 'What is velocity?');
       includes(await textOf(teacher, '#list'), 'AI-generated');
@@ -137,14 +137,14 @@ export default async function ai(suite, ctx0) {
 
     const admin = await ctx.session('super'); // ai.manage is a super-admin permission
     await suite.test('admin daily limit → student sees the limit; server refuses with 429', async () => {
-      await ctx.goto(admin, '/portal/admin/ai.html');
+      await ctx.goto(admin, '/portal/admin/ai');
       await admin.waitForSelector('#ai-form [name="ai_daily_limit_student"]');
       const html = await admin.content();
       assert(!html.includes(FAKE_KEY), 'API key not on the admin page');
       await fill(admin, 'ai_daily_limit_student', '2', '#ai-form');
       await admin.$eval('#ai-form [type="submit"]', (b) => b.click());
       await waitToast(admin, 'AI settings saved');
-      await ctx.goto(student, '/portal/ai.html');
+      await ctx.goto(student, '/portal/ai');
       await settled(student);
       await waitText(student, '#ai-usage', 'Daily limit reached');
       await student.waitForSelector('#ai-input');
@@ -160,18 +160,18 @@ export default async function ai(suite, ctx0) {
     });
 
     await suite.test('admin switches the assistant off → students see the disabled state', async () => {
-      await ctx.goto(admin, '/portal/admin/ai.html');
+      await ctx.goto(admin, '/portal/admin/ai');
       await admin.waitForSelector('#ai-form [name="ai_enabled"]');
       await fill(admin, 'ai_enabled', false, '#ai-form');
       await fill(admin, 'ai_daily_limit_student', '20', '#ai-form');
       await admin.$eval('#ai-form [type="submit"]', (b) => b.click());
       await waitToast(admin, 'switched off');
-      await ctx.goto(student, '/portal/ai.html');
+      await ctx.goto(student, '/portal/ai');
       await settled(student);
       await waitText(student, '#main', 'AI assistant is not switched on yet');
       eq((await sApi.post('/ai/conversations', {})).status, 503, 'API: AI_DISABLED');
       // back on
-      await ctx.goto(admin, '/portal/admin/ai.html');
+      await ctx.goto(admin, '/portal/admin/ai');
       await admin.waitForSelector('#ai-form [name="ai_enabled"]');
       await fill(admin, 'ai_enabled', true, '#ai-form');
       await admin.$eval('#ai-form [type="submit"]', (b) => b.click());
@@ -194,7 +194,7 @@ export default async function ai(suite, ctx0) {
       const page = await ctx.newPage({ width: 360, height: 800 });
       let body = '';
       page.on('response', async (r) => { if (r.url().includes('/forgot-password')) body = await r.text().catch(() => ''); });
-      await ctx.goto(page, '/portal/forgot-password.html');
+      await ctx.goto(page, '/portal/forgot-password');
       await page.type('#forgot-form [name="email"]', 'student@vidyora.local');
       await page.click('#forgot-form [type="submit"]');
       await waitText(page, '#done', 'Request received');
@@ -205,7 +205,7 @@ export default async function ai(suite, ctx0) {
       eq(other, body, 'same response for an unknown e-mail');
       await sleep(300);
       const log = fs.readFileSync(alt.logFile, 'utf8');
-      assert(!/reset-password\.html\?token=|token=[A-Za-z0-9_-]{16,}/.test(log), 'reset link not logged');
+      assert(!/reset-password(?:\.html)?\?token=|token=[A-Za-z0-9_-]{16,}/.test(log), 'reset link not logged');
       noErrors(page, []);
       await page.closeAll();
     });
@@ -217,18 +217,18 @@ export default async function ai(suite, ctx0) {
       eq(u.status, 201, 'create user');
       const page = await ctx.newPage();
       for (let i = 0; i < 5; i++) {
-        await ctx.goto(page, '/portal/login.html');
+        await ctx.goto(page, '/portal/login');
         await page.type('#login-form [name="email"]', email);
         await page.type('#login-form [name="password"]', `Wrong#${i}xyz`);
         await page.click('#login-form [type="submit"]');
         await page.waitForFunction(() => /Invalid email or password|Too many failed/.test(document.querySelector('#login-form').textContent), { timeout: 10000 });
       }
-      await ctx.goto(page, '/portal/login.html');
+      await ctx.goto(page, '/portal/login');
       await page.type('#login-form [name="email"]', email);
       await page.type('#login-form [name="password"]', 'QaLock#2026');
       await page.click('#login-form [type="submit"]');
       await waitText(page, '#login-form', 'Too many failed login attempts');
-      assert(page.url().includes('/login.html'), 'still on login');
+      assert(page.url().includes('/login'), 'still on login');
       noErrors(page, [EXPECTED_HTTP, EXPECTED_429]);
       await page.closeAll();
     });

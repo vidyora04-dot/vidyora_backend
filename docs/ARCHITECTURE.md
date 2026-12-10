@@ -201,29 +201,29 @@ Foreign keys ON. Migrations are idempotent SQL (`CREATE TABLE IF NOT EXISTS`).
 
 ```
 /portal/                 → redirects by role (or to login)
-/portal/login.html
-/portal/register.html
-/portal/admin/index.html        dashboard
-/portal/admin/users.html        students / teachers / admins (tabs)
-/portal/admin/courses.html      courses + subjects
-/portal/admin/batches.html      batches + enrolments (max 6)
-/portal/admin/classes.html      class schedule
-/portal/admin/materials.html
-/portal/admin/enquiries.html
-/portal/admin/roles.html        roles & permissions matrix (access control)
-/portal/admin/audit.html
-/portal/teacher/index.html      dashboard
-/portal/teacher/batches.html
-/portal/teacher/classes.html
-/portal/teacher/materials.html
-/portal/teacher/doubts.html
-/portal/student/index.html      dashboard
-/portal/student/courses.html
-/portal/student/timetable.html
-/portal/student/materials.html
-/portal/student/doubts.html
-/portal/profile.html            shared profile + change password
-/portal/403.html
+/portal/login
+/portal/register
+/portal/admin/        dashboard
+/portal/admin/users        students / teachers / admins (tabs)
+/portal/admin/courses      courses + subjects
+/portal/admin/batches      batches + enrolments (max 6)
+/portal/admin/classes      class schedule
+/portal/admin/materials
+/portal/admin/enquiries
+/portal/admin/roles        roles & permissions matrix (access control)
+/portal/admin/audit
+/portal/teacher/      dashboard
+/portal/teacher/batches
+/portal/teacher/classes
+/portal/teacher/materials
+/portal/teacher/doubts
+/portal/student/      dashboard
+/portal/student/courses
+/portal/student/timetable
+/portal/student/materials
+/portal/student/doubts
+/portal/profile            shared profile + change password
+/portal/403
 ```
 Every portal page calls `GET /auth/me` first; unauthenticated → login (with `?next=`), missing permission → 403 page.
 The sidebar menu is built from the user's permissions (hide what they cannot open).
@@ -286,7 +286,7 @@ enquiries.type also allows 'free_session'
 ### Auth
 - 🌐 `POST /auth/forgot-password` `{email}` → always 200 `{sent:true}` (no account enumeration). Creates a 30-min
   single-use token (stored hashed). No email service yet: when NODE_ENV≠production the response also contains
-  `dev_reset_url` (`/portal/reset-password.html?token=...`) and it is logged to the server console.
+  `dev_reset_url` (`/portal/reset-password?token=...`) and it is logged to the server console.
 - 🌐 `POST /auth/reset-password` `{token, new_password}` → 200; invalid/expired/used → 400 `VALIDATION_ERROR`.
 - `users.update` `POST /users/:id/reset-password` `{new_password}` (same admin-vs-super_admin rules as PATCH).
 
@@ -366,15 +366,15 @@ enquiries.type also allows 'free_session'
 ## 13. New portal pages
 
 ```
-/portal/forgot-password.html, /portal/reset-password.html
-/portal/notifications.html                (all roles; bell with unread badge in topbar on every page)
-/portal/admin/tests.html                  list + create; editor at /portal/admin/test-edit.html?id=
-/portal/admin/reports.html                charts (inline SVG, no libraries)
-/portal/admin/announcements.html          broadcast notifications
-/portal/admin/settings.html               site settings (settings.manage)
-/portal/teacher/tests.html, /portal/teacher/test-edit.html?id=, /portal/teacher/announcements.html
-/portal/student/tests.html, /portal/student/test.html?id= (exam UI), /portal/student/result.html?id=
-/portal/student/progress.html, /portal/student/attendance.html
+/portal/forgot-password, /portal/reset-password
+/portal/notifications                (all roles; bell with unread badge in topbar on every page)
+/portal/admin/tests                  list + create; editor at /portal/admin/test-edit?id=
+/portal/admin/reports                charts (inline SVG, no libraries)
+/portal/admin/announcements          broadcast notifications
+/portal/admin/settings               site settings (settings.manage)
+/portal/teacher/tests, /portal/teacher/test-edit?id=, /portal/teacher/announcements
+/portal/student/tests, /portal/student/test?id= (exam UI), /portal/student/result?id=
+/portal/student/progress, /portal/student/attendance
 ```
 Plus: attendance modal + Start/End buttons on classes pages; file upload on materials pages; enquiry "Convert to
 student"; batch "Progress" tab; admin user detail shows progress for students; "Reset password" action on users.
@@ -539,11 +539,11 @@ settings keys + ai_enabled ('1'|'0'), ai_daily_limit_student (default '20'), ai_
 
 ## 19. New portal pages (v3)
 ```
-/portal/admin/assignments.html, /portal/teacher/assignments.html  (shared module) + /portal/{admin,teacher}/assignment.html?id= (detail, submissions, grading)
-/portal/student/assignments.html (list + submit modal with file) 
-/portal/ai.html  (AI study assistant chat for every role with ai.use; course/subject picker, conversation list, streaming answers,
+/portal/admin/assignments, /portal/teacher/assignments  (shared module) + /portal/{admin,teacher}/assignment?id= (detail, submissions, grading)
+/portal/student/assignments (list + submit modal with file) 
+/portal/ai  (AI study assistant chat for every role with ai.use; course/subject picker, conversation list, streaming answers,
                   markdown-lite rendering (escaped), "AI-generated" label, "Ask my teacher" button, daily usage meter, disabled state)
-/portal/admin/ai.html (ai.manage: enable toggle, limits, usage chart)
+/portal/admin/ai (ai.manage: enable toggle, limits, usage chart)
 ```
 Plus: doubt image attach (student) + answer attachment (teacher); avatar upload on profile; teacher-profile section
 on profile (teachers) and in admin user drawer; "Add to calendar" (.ics) on student timetable and teacher classes;
@@ -551,7 +551,7 @@ Export CSV buttons on users, enquiries, batch attendance, test results, assignme
 service worker caching the app shell only — never API responses, offline page, install prompt button, icons as SVG/PNG).
 
 ## 20. Website (v3)
-- `/teachers.html` from `/public/teachers` (cards with avatar or initials), linked in nav/footer/sitemap; home teachers
+- `/teachers` from `/public/teachers` (cards with avatar or initials), linked in nav/footer/sitemap; home teachers
   section uses real public profiles when any exist (falls back to current generic cards).
 - PWA manifest + icons for the website too (no service worker needed).
 
@@ -643,7 +643,7 @@ Minimal, documented deviations from §16–18 and how §25 and the security revi
   `login.locked`, `login.blocked`. Password strength (≥ 8, a letter and a number) applies to new passwords only
   (register, change, reset, admin create/reset, convert) — never to login.
 - ⚠ (MED 3) Student class lists (`/student/classes`, `/student/dashboard`) no longer include `meeting_url`,
-  `created_by` or `teacher_id`. `join_url` is the VIDYORA Live portal path (`/portal/live.html?class=ID`) when the
+  `created_by` or `teacher_id`. `join_url` is the VIDYORA Live portal path (`/portal/live?class=ID`) when the
   provider is `vidyora_live`, otherwise `null`; `meeting_provider`, `join_opens_at` and `can_join` are included. Only
   `POST /student/classes/:id/join` returns an external/Jitsi link.
 - ⚠ (MED 4) `GET /tests/:id/results` for teachers: `email` is `null` for students outside the teacher's own batches.
@@ -686,7 +686,7 @@ Minimal, documented deviations from §16–18 and how §25 and the security revi
 ## 22. VIDYORA Live (built-in live classroom)
 
 - Setting `meeting_provider`: `'vidyora_live'` (default) | `'jitsi'`. With `vidyora_live`, joining a class opens
-  `/portal/live.html?class=<id>` (no third party). A class may still carry a custom external `meeting_url`, which then wins.
+  `/portal/live?class=<id>` (no third party). A class may still carry a custom external `meeting_url`, which then wins.
 - Media: WebRTC **mesh** (≤ 6 students + teacher + optional admin observer). ICE servers from env `ICE_SERVERS` (JSON array;
   default `[]` — works on the same machine/LAN; document adding STUN/TURN for internet use).
 - Signaling: WebSocket `GET /api/v1/live/ws?class_id=<id>` using the `ws` package attached to the HTTP server.
@@ -748,7 +748,7 @@ recording_views(id, recording_id, user_id, viewed_at)
   `GET /youtube/connect` → 302 to Google consent (scopes `youtube.upload` + `youtube.readonly`, `access_type=offline`,
   `prompt=consent`, CSRF `state` + PKCE stored server-side, 10-min expiry);
   `GET /youtube/callback` → exchanges the code, stores the refresh token, reads the channel, redirects to
-  `/portal/admin/youtube.html?connected=1` (or `?error=`); `POST /youtube/disconnect` (revokes + deletes tokens).
+  `/portal/admin/youtube?connected=1` (or `?error=`); `POST /youtube/disconnect` (revokes + deletes tokens).
   Redirect URI = `<origin>/api/v1/youtube/callback` (shown on the page for copy into Google Cloud Console).
 - Secrets at rest (client secret, refresh/access tokens) are encrypted with AES-256-GCM using env `APP_ENCRYPTION_KEY`
   (32-byte hex/base64). Dev: start.sh generates one into `.env` if missing. Production refuses to start without it.
@@ -786,10 +786,10 @@ recording_views(id, recording_id, user_id, viewed_at)
 
 ## 26. New portal pages (v4)
 ```
-/portal/live.html?class=<id>        live classroom (all roles allowed by §22)
-/portal/admin/recordings.html, /portal/teacher/recordings.html   manage (shared module) ; /portal/recording.html?id= player
-/portal/student/recordings.html     recorded lessons library
-/portal/admin/youtube.html          connect channel, status, publish queue
+/portal/live?class=<id>        live classroom (all roles allowed by §22)
+/portal/admin/recordings, /portal/teacher/recordings   manage (shared module) ; /portal/recording?id= player
+/portal/student/recordings     recorded lessons library
+/portal/admin/youtube          connect channel, status, publish queue
 ```
 
 ## 27. v4 backend implementation notes (clarifications — binding)
@@ -852,7 +852,7 @@ Details the backend settled where §22–24 were silent. Frontends may rely on t
 - Extra columns (beyond §23): `chunk_count`, `last_chunk_at`, `youtube_title`, `youtube_description`, `youtube_requested_by`.
   Files: `<UPLOADS_DIR>/recordings/<uuid>.<ext>`; `file_path` is never returned.
 - Recording JSON (staff): all §23 columns except `file_path` + `has_file, stream_url (null unless ready with file),
-  player_url ('/portal/recording.html?id='), course_title, category_slug, subject_name, batch_name, class_title,
+  player_url ('/portal/recording?id='), course_title, category_slug, subject_name, batch_name, class_title,
   class_starts_at, created_by_name, view_count`. Students get a reduced shape (no consent/YouTube error/creator ids/view counts).
   `GET /recordings/:id` works for staff in scope **and** eligible students (player page).
 - Live capture: `POST /recordings` (`recordings.record`) needs class scope (teacher: own batch), class not cancelled/completed,
@@ -889,8 +889,8 @@ Details the backend settled where §22–24 were silent. Frontends may rely on t
 - `GET /youtube/status` → `{configured, connected, client_id, has_client_secret, channel, connected_at, redirect_uri, queue}`.
   `PUT /youtube/config {client_id, client_secret?}` (secret optional when one is already stored; changing the client id drops
   the tokens). `GET /youtube/connect` → 302 to Google, or `?format=json` → `{auth_url}`.
-- Callback errors redirect to `/portal/admin/youtube.html?error=` `invalid_state | access_denied | google_error | missing_code |
-  no_refresh_token | no_channel | token_exchange_failed | forbidden`; not logged in → `/portal/login.html?next=…`.
+- Callback errors redirect to `/portal/admin/youtube?error=` `invalid_state | access_denied | google_error | missing_code |
+  no_refresh_token | no_channel | token_exchange_failed | forbidden`; not logged in → `/portal/login?next=…`.
   Responses carry `Referrer-Policy: no-referrer`.
 - Redirect URI = env `PUBLIC_ORIGIN` (if set) else the request origin, + `/api/v1/youtube/callback`.
 - `POST /recordings/:id/youtube` → **202** with the recording (`youtube_status:'queued'`); title 3..100 chars, description ≤ 5000;
@@ -914,7 +914,7 @@ Details the backend settled where §22–24 were silent. Frontends may rely on t
   Sending is async/non-blocking (failures are recorded, never break the request). `SMTP_PASS` never logged/returned.
 - Table `email_outbox(id, to_email, subject, kind, body_text, body_html, status 'queued'|'sent'|'failed'|'outbox', error NULL,
   created_at, sent_at NULL)` — every mail is recorded (status `outbox` when no SMTP). Rows older than 30 days are purged by the scheduler.
-- Mails sent: `password_reset` (link `${PUBLIC_ORIGIN or request origin}/portal/reset-password.html?token=…`, 30 min),
+- Mails sent: `password_reset` (link `${PUBLIC_ORIGIN or request origin}/portal/reset-password?token=…`, 30 min),
   `welcome` (account created by admin or self-registration; no password in the mail), `enquiry_received` (to the
   `contact_email` site setting, if set; enquiry name/course/message, no other PII), `password_changed` (security notice).
 - API (permission `settings.manage`, i.e. super_admin):
@@ -935,7 +935,7 @@ Details the backend settled where §22–24 were silent. Frontends may rely on t
 - Portal login page shows the demo-account hint only on `localhost`/`127.0.0.1` (already) — keep it so.
 
 ### 28.3 Portal
-- Super admin → **Settings → Email** (or `/portal/admin/email.html`, menu "Email" under super-admin settings): status card
+- Super admin → **Settings → Email** (or `/portal/admin/email`, menu "Email" under super-admin settings): status card
   (mode smtp/outbox, from), "Send test email" form, outbox table (filter by kind, view body in a sandboxed `<iframe srcdoc>` with
   `sandbox=""`, text fallback). Explain how to configure SMTP in `backend/.env`.
 
@@ -976,7 +976,7 @@ Details the backend settled where §28.1/§28.2 were silent. Frontends may rely 
   (sessions revoked); the demo password is refused; audit `user.create.cli` / `user.promote.cli` (user_id NULL).
 
 ## 30. v5 portal notes
-- **Email page** `/portal/admin/email.html` (`pages/admin/email.js`, menu Administration → Email, `settings.manage`): status
+- **Email page** `/portal/admin/email` (`pages/admin/email.js`, menu Administration → Email, `settings.manage`): status
   card (`#em-mode[data-mode]`), test form (`POST /email/test`, result in a `role=status` region, 429 explained), SMTP guide
   (open in outbox mode), outbox table with `kind` + `status` filters kept in the URL. Bodies render only in
   `<iframe sandbox="" srcdoc>` or a `<pre>`; `redacted:true` shows a notice. E2E: `qa/specs/email.js`.
@@ -1163,7 +1163,7 @@ error codes), per role, in the browser. New E2E specs: `qa/specs/resilience.js`,
 - Website `assets/js/api.js`: GETs retried (3 tries, Retry-After ≤ 8 s); the enquiry POST is never retried; the forms
   show a friendly 429 / 503 message.
 
-**Live (§32)**: close 4001 after `error SESSION_ENDED` → "Your session has ended" then `login.html?next=<live url>`;
+**Live (§32)**: close 4001 after `error SESSION_ENDED` → "Your session has ended" then `/portal/login?next=<live url>`;
 4001 after `REPLACED` → unchanged "Opened in another window" + Rejoin. 4403 after `error FORBIDDEN` (not `KICKED`) →
 "You can’t join this class any more" with "Back to my timetable", no reconnect.
 
@@ -1302,7 +1302,7 @@ scrape), `nodejs_eventloop_utilization`, heap/RSS/CPU, `vidyora_ws_sockets`, `vi
 
 Contract for TOTP two-step verification, the 2FA role policy and tracked sessions. Code: `backend/src/modules/security/`
 (`totp.js` RFC 6238 on `node:crypto`, `security.service.js`, `sessions.service.js`), tables in `src/db/migrate-security.js`.
-Portal: login second step, Profile → Security, `/portal/security-setup.html` (forced enrollment), admin users
+Portal: login second step, Profile → Security, `/portal/security-setup` (forced enrollment), admin users
 "Sessions" / "Reset 2FA", Settings → Security. E2E: `qa/specs/security2fa.js`.
 
 ### 35.1 TOTP
@@ -1356,7 +1356,7 @@ Portal: login second step, Profile → Security, `/portal/security-setup.html` (
 Stored in `settings` (JSON array, default `[]`). A signed-in user whose role is listed and who has no 2FA enabled gets
 403 `TWO_FACTOR_REQUIRED` from every authenticated endpoint **except** `GET /auth/me`, `POST /auth/logout` and
 `GET /auth/2fa/status`, `POST /auth/2fa/setup`, `POST /auth/2fa/enable`. The live WebSocket upgrade is refused (401) too.
-Portal: `core/api.js` sends a 403 `TWO_FACTOR_REQUIRED` to `/portal/security-setup.html?next=…`; `requireAuth` does the
+Portal: `core/api.js` sends a 403 `TWO_FACTOR_REQUIRED` to `/portal/security-setup?next=…`; `requireAuth` does the
 same when `/auth/me` says `two_factor_setup_required`.
 
 ### 35.4 Sessions
@@ -1431,7 +1431,7 @@ exports modules; portal `pages/shared/{insights,participation,recording-viewers,
   and "Live participation" in the attendance sheet (opens on top). Merges `GET /classes/:id/participation` with the
   attendance roster: students who did not join are listed; staff/observers shown with their role; IST times; summary
   (joined x of n, average time, in the room now); Export CSV.
-- **Recording viewers** (recordings.read/manage): "Viewers" card on `/portal/recording.html` — unique viewers, views (one
+- **Recording viewers** (recordings.read/manage): "Viewers" card on `/portal/recording` — unique viewers, views (one
   per person per day), last viewed, "x of n enrolled students watched" + not-watched list (when `batches.read`);
   "Views" column on the recordings list links to it. Students never see it.
 - **Audit log**: search, action (datalist from facets), entity (select), user (search `/users`, needs `users.read`; or
@@ -1442,7 +1442,7 @@ exports modules; portal `pages/shared/{insights,participation,recording-viewers,
   score-distribution column chart, per-assignment submission bars, active-student bars, doubt response stats, assignment
   table. Charts are dependency-free SVG (`charts.js` `lineChart` new) with `role="img"`, `<title>/<desc>` and a
   "Show as table" fallback; null periods break the line.
-- **System health** `/portal/admin/system-health.html` (menu "System health", `settings.manage` = super_admin by
+- **System health** `/portal/admin/system-health` (menu "System health", `settings.manage` = super_admin by
   default): overall banner + cards Server & database / Email / Recordings storage / YouTube / AI with
   green (Healthy) · amber (Needs attention) · red (Down) · grey (Not set up / turned off) — always text + icon. Rules:
   ready 503/unreachable → red, > 1.5 s → amber; outbox-only mail, failed mail in the outbox or > 20 queued → amber;
@@ -1455,3 +1455,376 @@ exports modules; portal `pages/shared/{insights,participation,recording-viewers,
 - "Active students" counts sessions only through `last_login_at` (latest login) plus activity tables; reading materials
   is not tracked.
 - Audit facets scan up to 365 days of `audit_logs` per call (no `action` index; fine for ~10⁶ rows).
+
+## 37. Clean URLs — binding
+
+No visible URL ends in `.html` (website and portal). Implemented entirely in Express (`backend/src/middleware/cleanUrls.js`,
+mounted before `express.static`), so it works unchanged behind LiteSpeed/Passenger or any proxy — no web-server rewrites.
+- **Serving**: `/about` → `website/about.html`, `/courses/neet` → `website/courses/neet.html`, `/portal/admin/users` →
+  `portal/admin/users.html`; directory indexes keep their slash: `/`, `/courses/`, `/portal/`, `/portal/admin/`,
+  `/portal/teacher/`, `/portal/student/`. HTML keeps `Cache-Control: no-cache` + ETag/Last-Modified (304) and the
+  per-area security headers (§25/§34).
+- **Canonical form / 301** (query string preserved): `*.html` → clean (`/about.html?x=1` → `/about?x=1`); `/index`,
+  `/index.html`, `/courses/index(.html)` → the directory (`/`, `/courses/`); pages have no trailing slash (`/about/` →
+  `/about`); a directory with an index gets one (`/courses` → `/courses/`, `/portal` → `/portal/`). If both
+  `x.html` and `x/index.html` exist, `/x` is the file and `/x/` the index. A legacy `.html` URL only redirects when the
+  page exists; otherwise it is a 404 directly (no redirect hop).
+- **Unaffected**: `/api/**` (never reaches the middleware), and every path whose last segment has another extension
+  (css/js/images/`manifest.webmanifest`/`sw.js`/`sitemap.xml`/`robots.txt`) → `express.static` (with `index`,
+  `extensions` and directory `redirect` off). Uploaded files stay API-only.
+- **404 / safety**: unknown page → `website/404.html` with status 404 (`/404` itself is never a 200 page). Paths with
+  malformed escapes, NUL/backslash, empty segments (`//`), `.`/`..` or dot-file segments (after decoding, e.g.
+  `/..%2f.env`) → 404; redirect targets are rebuilt from validated segments only (no open redirect via `//host`).
+- **Links**: every internal link is clean (nav, footer, buttons, canonical, `og:url`, JSON-LD, `sitemap.xml`, website JS,
+  portal HTML/JS, `menu.js`, sw.js offline page `/portal/offline`). Backend-generated links are clean too: password
+  reset / welcome / enquiry / password-changed mails, YouTube OAuth callback redirects (`/portal/admin/youtube?…`,
+  `/portal/login?next=…`), notification links, `join_url` (`/portal/live?class=`), recording `player_url`
+  (`/portal/recording?id=`), calendar `.ics` portal links, `dev_reset_url`. Stored legacy links (notifications,
+  `live_classes.recording_url`) are rewritten on start by `src/db/migrate-clean-urls.js` (idempotent); old links in
+  already-sent emails keep working through the 301s.
+- **`?next=`** (`core/auth.js safeNext`): still only same-origin `/portal/…` paths; legacy `.html` values are accepted
+  and normalised to the clean form; login/register (either form) are refused as targets. The portal still recognises
+  legacy `/portal/live.html?` / `/portal/recording.html?` values coming from older data.
+- `scripts/set-site-origin.mjs` is unchanged and works on the clean URLs (origin-only rewrite).
+- Tests: `backend/test/clean-urls.test.js` (every page 200 at its clean URL, every legacy URL 301 with query, slash
+  policy, assets/api unaffected, 404s, traversal, no `.html` link in shipped files, stored-link migration); E2E
+  `website.js` (legacy redirects in the browser, no `.html` `<a href>` on any website page) and `portal.js` (same on every
+  portal page of every role).
+- **Static allow-list**: from the website/portal roots only these extensions are served: css, js, png, jpg/jpeg, gif,
+  webp, avif, svg, ico, woff/woff2/ttf/otf, webmanifest, webm/mp4/mp3, pdf, plus `robots.txt` and `sitemap.xml`.
+  Anything else (README.md, *.map, *.sh, *.mjs, *.json, backups) and every dotfile → the real 404 page.
+- **Compression** (`src/middleware/delivery.js`, `compression` package): brotli (if accepted) or gzip for responses
+  ≥ 1 KB of type HTML/CSS/JS/JSON/SVG/XML/plain/calendar/csv; never for Range requests, `text/event-stream` (AI stream),
+  responses with `Content-Disposition` (downloads/exports), media/images/fonts/PDF. ETag, Cache-Control and 304s are
+  unchanged; `Vary: Accept-Encoding` is set.
+- **www → apex**: when `PUBLIC_ORIGIN` is set (non-www host) a request whose Host is `www.` + that host gets 301 to
+  `PUBLIC_ORIGIN` + original path + query (all paths, API included). Off when `PUBLIC_ORIGIN` is empty. Host comes
+  from `req.host` (X-Forwarded-Host only from trusted proxies). Tests: `test/www-apex.test.js`.
+
+## 39. Course builder & curriculum — binding
+
+A course gets a curriculum: ordered **modules** (chapters, optionally tied to a subject) → ordered **lessons** of six
+types, built in the portal by admins (`courses.manage`, every course) and by teachers holding the new permission
+`curriculum.edit` (courses where they teach a batch). Students enrolled in a batch of the course learn in a course
+player with progress; the website shows the published outline with free previews. Code: `backend/src/db/migrate-curriculum.js`,
+`backend/src/modules/curriculum/` (`curriculum.*` builder, `learn.*` student player + progress, `public` outline),
+`backend/src/utils/markdown.js`, `backend/src/db/seed-curriculum.js` (dev only). Tests: `backend/test/curriculum.test.js`,
+E2E `qa/specs/coursebuilder.js`.
+
+### 39.1 Permissions
+| key | module | super_admin | admin | teacher | student |
+|---|---|---|---|---|---|
+| curriculum.edit | catalog | ✓ | ✓ | ✓ | |
+
+- **Editor scope** (`canEditCurriculum`): `courses.manage` → every course; otherwise `curriculum.edit` → only courses in
+  which the user teaches a batch (`batches.teacher_id`, any batch status). Out of scope → 403 (§31 rule).
+- Course-level actions (details, cover, publish/unpublish/archive, duplicate, create) need `courses.manage`.
+  Module/lesson CRUD, reorder, pickers, preview and lesson publish/unpublish need editor scope.
+
+### 39.2 Data model (idempotent migration `migrate-curriculum.js`)
+```
+courses + overview TEXT NULL (≤ 10 000), outcomes TEXT NULL (JSON array of ≤ 20 strings ≤ 200 — "what you'll learn"),
+          requirements TEXT NULL (JSON array, same limits), language TEXT NULL (≤ 40), fee_text TEXT NULL (≤ 120, display
+          only — no payments), cover_path TEXT NULL (never returned), status TEXT NOT NULL DEFAULT 'published'
+          CHECK IN ('draft','published','archived'), published_at NULL, updated_at NULL
+course_modules(id, course_id → courses CASCADE, subject_id NULL → subjects SET NULL, title (≤150), description NULL (≤2000),
+          position INTEGER, created_at, updated_at)
+course_lessons(id, module_id → course_modules CASCADE, course_id → courses CASCADE (denormalised), title (≤150),
+          type 'video'|'notes'|'live_class'|'test'|'assignment'|'text', status 'draft'|'published' DEFAULT 'draft',
+          is_preview INT DEFAULT 0, duration_min INT NULL (0..1440), position INTEGER,
+          video_source NULL 'recording'|'youtube'|'upload', recording_id NULL → recordings SET NULL, youtube_id NULL,
+          video_path NULL, video_name NULL, video_mime NULL, video_size NULL  (uploaded mp4, never returned),
+          material_id NULL → materials SET NULL, class_id NULL → live_classes SET NULL, test_id NULL → tests SET NULL,
+          assignment_id NULL → assignments SET NULL, body TEXT NULL (Markdown ≤ 50 000), public_file INT DEFAULT 0,
+          created_by NULL, created_at, updated_at)
+lesson_progress(id, lesson_id → course_lessons CASCADE, student_id → users CASCADE, status 'in_progress'|'completed',
+          watched_seconds INT DEFAULT 0, position_seconds INT DEFAULT 0, percent INT DEFAULT 0 (0..100),
+          completed_at NULL, last_viewed_at, created_at, UNIQUE(lesson_id, student_id))
+```
+- Existing courses get `status='published'` (unchanged website behaviour). `POST /courses` keeps defaulting to
+  `published` for API compatibility; the portal builder creates courses as `draft`. Course slugs stay globally unique (409).
+- **Public visibility** of a course (website list/detail/outline): `is_active = 1 AND status = 'published'`.
+- **Student visibility**: course `status IN ('published','archived')` (archived = no longer offered publicly, enrolled
+  students keep access) and an active enrolment in any batch of the course; only `published` lessons are listed.
+- Positions are 1-based and dense per course (modules) / per module (lessons); the server renumbers after every write.
+- **Lesson content per type** (a `draft` lesson may be incomplete; `published` requires its content — 400 otherwise):
+  `video` = `recording_id` (recording of the same course, not deleted, visibility ≠ staff) **or** `youtube_url`/id
+  (stored as the 11-char id) **or** an uploaded mp4 (multipart field `video`, `utils/fileUpload.js`, subdir `lessons/`,
+  extension+MIME+magic checks, `LESSON_VIDEO_MAX_MB` default 500); `notes` = `material_id` (material of the same course);
+  `live_class` = `class_id` (class of a batch of the course); `test` = `test_id`; `assignment` = `assignment_id` (same
+  course); `text` = `body` (Markdown). A ref of another course → 400 (refs copied by *duplicate* stay valid).
+- **Markdown** (`utils/markdown.js`, server-side, returned as `body_html`): the source is HTML-escaped first, then a fixed
+  subset becomes tags: `#..###` headings (h3–h5), paragraphs, line breaks, `**bold**`, `*italic*`, `` `code` ``, fenced
+  code, `-`/`1.` lists, `>` quotes, `---` rules, and `[text](https://…)` links (http/https only →
+  `<a href rel="noopener noreferrer nofollow" target="_blank">`). Never raw HTML, images, `javascript:`/`data:` URLs or
+  attributes other than that `href`. Frontends insert `body_html` as-is and never render `body` as HTML.
+- **Free preview** (`is_preview=1`) is shown with a badge on the website outline; it is **playable by visitors** only when
+  the lesson is published in a publicly visible course AND public-safe: `video` with `video_source='youtube'`, `text`, or
+  `notes` with `public_file=1` (explicitly public material; only `courses.manage` may set `public_file`). Everything else
+  stays enrolled-only even when flagged as preview.
+
+### 39.3 Builder API (editor scope unless noted; JSON envelope; all audited `curriculum.*` / `course.*`)
+- `GET /builder/courses?search=&status=` (`courses.manage` or `curriculum.edit`) → courses the caller may edit
+  `[{id, slug, title, category_name, status, is_active, module_count, lesson_count, published_lesson_count,
+  can_manage_course, cover_url, updated_at}]` (no pagination; teachers: own courses).
+- `POST /courses` / `PATCH /courses/:id` (`courses.manage`) additionally accept `overview, outcomes[], requirements[],
+  language, fee_text` and (create only) `status:'draft'|'published'`. Course JSON (staff + public) gains those fields,
+  `status, published_at, updated_at, cover_url` (`/api/v1/courses/:id/cover?v=<n>` staff, null when none); `cover_path`
+  is never returned.
+- `PUT /courses/:id/cover` multipart `cover` (png/jpg/jpeg/webp, ≤ 5 MB) · `DELETE /courses/:id/cover` (`courses.manage`)
+  · 🔐 `GET /courses/:id/cover` (staff with `courses.read`/editor scope, or any user when the course is public) ·
+  🌐 `GET /public/courses/:slug/cover` (public courses only). Served with `utils/fileUpload.sendStored` headers.
+- `POST /courses/:id/publish` (`courses.manage`) → 409 `CONFLICT` unless ≥ 1 module has ≥ 1 published lesson
+  (`error.details` lists the problems); sets `status='published'`, `is_active=1`, `published_at`.
+  `POST /courses/:id/unpublish` → `draft`; `POST /courses/:id/archive` → `archived`.
+- `POST /courses/:id/duplicate {title?}` (`courses.manage`) → 201 `{course, copied:{modules, lessons}, unlinked}`: new
+  `draft` course (unique slug from the title, default "<title> (copy)"), same category/fields/subjects/cover (file
+  copied), modules + lessons (uploaded videos copied). `test`/`assignment`/`live_class` lessons are copied as `draft`
+  with their ref cleared (`unlinked` counts them) — they belong to the old course's batches.
+- `GET /courses/:id/curriculum` → `{course, modules:[{id, title, description, subject_id, subject_name, position,
+  lesson_count, duration_min, lessons:[Lesson]}], totals:{modules, lessons, published_lessons, duration_min},
+  can_manage_course, publish_issues:[string]}`.
+- `POST /courses/:id/modules {title, description?, subject_id?}` → 201 module (appended) · `PATCH /modules/:id` ·
+  `DELETE /modules/:id` (deletes its lessons, their progress and uploaded files).
+- `PUT /courses/:id/curriculum/order {modules:[{id, lessons:[id…]}…]}` → full new order (lessons may move between
+  modules). Must list every module and lesson of the course exactly once (400 otherwise). Returns the curriculum.
+- `POST /modules/:id/lessons` (JSON, or multipart with optional `video`) `{title, type, status?, is_preview?,
+  duration_min?, recording_id?, youtube_url?, material_id?, class_id?, test_id?, assignment_id?, body?, public_file?}`
+  → 201 Lesson (appended). `GET /lessons/:id` · `PATCH /lessons/:id` (same fields, multipart allowed; `type` change
+  clears other refs; `remove_video:true`; `module_id` is changed only via the order endpoint) · `DELETE /lessons/:id`.
+- Lesson JSON (staff): `{id, module_id, course_id, title, type, status, is_preview, duration_min, position, video_source,
+  recording_id, youtube_id, has_video_file, video_name, video_size, material_id, class_id, test_id, assignment_id, body,
+  body_html, public_file, ref:{title, status?, …}|null, complete:boolean, created_at, updated_at}` (`complete` = content present).
+- `GET /courses/:id/curriculum/sources?type=recording|material|test|assignment|class&search=` → ≤ 50 picker items
+  `[{id, title, subtitle, status?}]` of that course in the caller's scope (teachers: tests/assignments course-wide or of
+  own batches; classes of own batches; recordings they can see; materials of the course). Staff-only recordings excluded.
+
+### 39.4 Learning API (students; staff "preview as student")
+- `student.self` `GET /student/learning` → `[{course_id, slug, title, category_name, cover_url, status, module_count,
+  lesson_count, duration_min, progress:{completed, total, percent}, resume_lesson_id, last_activity_at}]` (courses of
+  active enrolments, visible statuses, with ≥ 1 published lesson).
+- `GET /learn/courses/:id` → `{course:{id, slug, title, overview, cover_url, status}, modules:[{id, title, description,
+  position, progress:{completed, total, percent}, lessons:[{id, title, type, duration_min, is_preview, position, status:
+  'not_started'|'in_progress'|'completed'}]}], progress:{completed, total, percent}, resume_lesson_id, preview:boolean}`.
+  Allowed: enrolled students (see 39.2) and staff with editor scope (`preview:true`, published lessons, no progress, any
+  course status). Others → 403; unknown → 404; draft course for a student → 404.
+- `GET /learn/lessons/:id` → `{id, title, type, duration_min, is_preview, module_id, module_title, course_id,
+  content, progress:{status, percent, position_seconds, watched_seconds, completed_at}|null, prev_lesson_id,
+  next_lesson_id, preview}`; students: marks `last_viewed_at` (creates an `in_progress` row). `content` by type:
+  `video` `{source:'youtube', youtube_id}` | `{source:'file', media_url, mime}` | `{source:'external', url}` ·
+  `notes` `{title, description, has_file, file_url, download_url|null, file_name, mime_type, link_url|null}` ·
+  `live_class` `{class_id, title, starts_at, ends_at, status, in_your_batch, timetable_url:'/portal/student/timetable'}` ·
+  `test` `{test_id, title, duration_min, state, url:'/portal/student/test?id=…'|null}` ·
+  `assignment` `{assignment_id, title, due_at, state, url:'/portal/student/assignments'}` · `text` `{body_html}` ·
+  `null` when the content was removed (viewer shows "not available"). Draft lesson / out-of-course → 404 / 403.
+- `GET /learn/lessons/:id/file[?download=1]` → streams the lesson's video (recording file or uploaded mp4) or notes file,
+  HTTP Range (206), `Cache-Control: private, no-store`, `nosniff`, `CSP: sandbox`, CORP same-origin. Access = the same
+  as the lesson; `download=1` on a non-downloadable material → 403 for students. Paths are never exposed.
+- `student.self` `POST /learn/lessons/:id/progress {position_seconds?, duration_seconds?, watched_seconds?, completed?}`
+  → `{lesson_id, status, percent, completed_at, position_seconds, course_progress, module_progress}`. Video: `percent =
+  watched/duration` (monotonic max; `duration_seconds` from the player, else `duration_min`); **≥ 90 % → completed
+  automatically**. `completed:true|false` marks/unmarks manually. Progress of other users is never readable or writable
+  (the student id always comes from the session). Staff → 403.
+- **Progress maths**: per student, `total` = published lessons visible in the course, `completed` = those with a
+  `completed` row; `percent = round(100·completed/total)` (0 when total = 0); the same per module.
+  `resume_lesson_id` = the most recently viewed visible lesson that is not completed, else the first not-completed
+  lesson, else the most recently viewed, else the first lesson.
+
+### 39.5 Staff progress view
+- `batches.read` `GET /batches/:id/curriculum-progress` (teachers: own batches, 403 otherwise) → `{batch:{id, name,
+  course_id, course_title}, modules:[{id, title, lesson_count}], total_lessons, students:[{student_id, name, completed,
+  percent, last_activity_at, modules:[{module_id, completed, percent}]}]}` — active enrolments only; **no email/phone**.
+- `GET /exports/curriculum-progress.csv?batch_id=` (`reports.export` or `batches.read`; teachers own batches) via
+  `utils/csv.js`: Student, Completed lessons, Total lessons, Progress %, one column per module (%), Last activity (IST).
+  Audited `export.curriculum-progress`.
+
+### 39.6 Public API (website)
+- `GET /public/courses` / `/public/courses/:slug` list only public courses (39.2). Detail gains `overview, outcomes,
+  requirements, language, fee_text, cover_url` (`/api/v1/public/courses/:slug/cover?v=<n>` or null) and
+  `curriculum_summary:{modules, lessons, duration_min, previews}`.
+- `GET /public/courses/:slug/curriculum` → `{modules:[{id, title, description, lesson_count, duration_min,
+  lessons:[{id, title, type, duration_min, is_preview, playable}]}], totals:{modules, lessons, duration_min, previews}}` —
+  published lessons only, modules without published lessons omitted; no refs, bodies, file names or ids of people.
+- `GET /public/lessons/:id` → playable previews only (404 otherwise): `{id, title, type, duration_min, course_slug,
+  module_title, content}` with `video {source:'youtube', youtube_id}`, `text {body_html}`, `notes {title, file_url
+  ('/api/v1/public/lessons/:id/file')|null, link_url|null, file_name}`. `GET /public/lessons/:id/file` streams that public
+  material file (attachment unless pdf/image/txt), 404 for anything else.
+
+### 39.7 Portal & website
+- Portal: `/portal/admin/course-builder` and `/portal/teacher/course-builder` (list; editor at `?id=`; shared module
+  `pages/shared/course-builder.js`): details form, cover upload, module/lesson tree with drag-and-drop **and** "Move
+  up/down" buttons (keyboard accessible, `aria-live` announcements), lesson dialog per type with searchable pickers,
+  publish/unpublish/archive with the server's `publish_issues`, duplicate, "Preview as student" (`/portal/learn?course=`).
+  Menus: admin Academics → "Course builder" (`courses.manage`), teacher → "Course builder" (`curriculum.edit`).
+  `/portal/learn?course=&lesson=` = course player (students + staff preview): sidebar of modules/lessons with status
+  ticks and per-module %, viewer per type (video via `media_url` with `<video>` Range playback or YouTube nocookie
+  click-to-load facade; notes view/download; test/assignment/live-class link cards; text), mark complete, auto-complete
+  at 90 %, prev/next, resume. Student "My courses" shows progress + "Start/Continue learning". Progress view:
+  `/portal/admin/course-progress` and `/portal/teacher/course-progress?batch=` with CSV export.
+- Website `course?slug=`: curriculum outline (modules collapsible, lesson titles, type icons, durations, "Free preview"
+  badges; playable previews open a dialog with YouTube nocookie facade / text / file link) and JSON-LD `Course` with
+  `syllabusSections` (`Syllabus` per module: name, description, `timeRequired` ISO 8601 duration).
+
+### 39.8 Implementation notes
+- `GET /auth/me/export` (§25.7) gains `lesson_progress`. Deleting a course removes its cover and uploaded lesson videos;
+  deleting a module/lesson removes its uploaded videos. Audit: `course.publish|unpublish|archive|duplicate|cover.update|
+  cover.delete`, `curriculum.module.create|update|delete`, `curriculum.lesson.create|update|delete` (lesson bodies are
+  never logged), `curriculum.reorder`, `export.curriculum-progress`.
+- Attaching a recording to a published lesson shares it with every enrolled student of the course (the lesson route,
+  not the recording's batch, decides access); staff-only recordings cannot be attached. A test/assignment/class lesson
+  of another batch shows `state:'unavailable'` / `in_your_batch:false` to the student.
+- Opening a test/assignment lesson whose test was submitted / assignment was submitted completes the lesson.
+- Dev seed (`seed-curriculum.js`, demo seed only): NEET Complete gets 3 modules / 10 lessons of every type (one draft),
+  a generated sample PDF (stored under `uploads/samples/`, public free preview) and some progress for
+  `student@vidyora.local`. The orientation lesson uses a sample YouTube id — replace it with your own video.
+
+## 38. Meeting integrations (Zoom, Google Meet, Microsoft Teams) — binding
+
+Teachers can run a class on **VIDYORA Live** (default), **Zoom**, **Google Meet**, **Microsoft Teams** or any
+**other link**. For a connected provider VIDYORA creates / updates / deletes the meeting itself and, after the
+class, imports the cloud recording into the normal recordings store (§23). Code: `backend/src/modules/integrations/`
+(`providers/{zoom,google,teams}.js` clients, `integrations.service.js` config + OAuth, `meetings.service.js` sync
+jobs, `imports.service.js` recording import, `integrations.scheduler.js`), `src/db/migrate-integrations.js`.
+Portal: `/portal/admin/integrations`, class form, classes list, participation modal. Tests:
+`backend/test/integrations*.test.js` with the local mock `backend/test/mocks/meeting-providers.js` (also used by
+`qa/specs/integrations.js`).
+
+### 38.1 Providers and credentials (entered by the super admin in the portal; nothing in `.env`)
+| key | name | credentials | how meetings are made | recordings |
+|---|---|---|---|---|
+| `zoom` | Zoom | Server-to-Server OAuth app: `account_id`, `client_id`, `client_secret`, `host_user` (email of the licensed Zoom user that hosts the meetings), `webhook_secret` (app "Secret Token", optional but recommended) | `POST /users/{host_user}/meetings` (type 2, `auto_recording:'cloud'`, waiting room on) | `GET /meetings/{id}/recordings` → MP4 `download_url` (Bearer) ; webhook `recording.completed` speeds it up |
+| `google_meet` | Google Meet | Google OAuth web client: `client_id`, `client_secret`; then **Connect** a Google Workspace user (consent, state + PKCE, like §24) | Calendar API `events.insert` on the user's primary calendar with `conferenceData.createRequest` (`hangoutsMeet`), `conferenceDataVersion=1`, `sendUpdates=none`, no attendees | Meet REST API `conferenceRecords` (filter by meeting code) → `recordings` → Drive file id → Drive `files/{id}?alt=media` |
+| `teams` | Microsoft Teams | Entra ID app (client credentials): `tenant_id`, `client_id`, `client_secret`, `organizer` (object id or UPN of the organiser account) | Graph `POST /users/{organizer}/onlineMeetings/createOrGet` (`externalId` = `vidyora-class-<rowId>`, idempotent) | Graph `GET …/onlineMeetings/{id}/recordings` → `…/recordings/{rid}/content` |
+
+Scopes / permissions shown in the setup guide: Zoom `meeting:read:admin meeting:write:admin recording:read:admin
+report:read:admin` (or the granular equivalents); Google `openid email https://www.googleapis.com/auth/calendar.events
+https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/meetings.space.readonly`; Teams
+application permissions `OnlineMeetings.ReadWrite.All`, `OnlineMeetingRecording.Read.All`, `OnlineMeetingArtifact.Read.All`
++ an application access policy (`New-CsApplicationAccessPolicy` / `Grant-CsApplicationAccessPolicy`) for the organiser.
+Redirect URI (Google) = `PUBLIC_ORIGIN` (or request origin outside production) + `/api/v1/integrations/google_meet/callback`;
+Zoom webhook URL = same origin + `/api/v1/integrations/zoom/webhook`.
+
+### 38.2 Tables (idempotent, `migrate-integrations.js`)
+```
+meeting_integrations(provider PK 'zoom'|'google_meet'|'teams', enabled INT 0/1, account_id, tenant_id, client_id,
+  host_user, client_secret_enc, webhook_secret_enc, refresh_token_enc, access_token_enc, access_token_expires_at, scope,
+  connected_account, connected_at, connected_by, last_test_at, last_test_ok, last_error, updated_at)
+class_meetings(id, class_id UNIQUE NULL → live_classes ON DELETE SET NULL, detached_class_id, provider, external_id,
+  join_url, meeting_code, extra JSON, sync_status 'pending'|'synced'|'failed'|'deleted', sync_action 'create'|'update'|'delete',
+  sync_version, sync_attempts, next_sync_at, sync_error, recording_status 'none'|'waiting'|'importing'|'imported'|'not_found'|'failed',
+  recording_attempts, next_recording_at, recording_error, recording_id → recordings, created_at, updated_at)
+recordings + import_provider NULL, import_ref NULL — UNIQUE(import_provider, import_ref) WHERE import_ref IS NOT NULL
+settings + integrations_auto_import ('1'|'0', default '1'), integrations_auto_youtube ('off'|'private'|'unlisted', default 'off')
+```
+Secrets (`*_enc`) use `utils/crypto.js` (AES-256-GCM, AAD `integration:<provider>:<field>`). They are **never returned**
+(only `has_client_secret`, `has_webhook_secret`, `connected`), never logged, never in audit meta.
+
+### 38.3 Super-admin API (`settings.manage`)
+- `GET /integrations` → `{providers:[status…], settings:{auto_import_recordings, auto_youtube_privacy}, google_redirect_uri,
+  zoom_webhook_url}`; status = `{provider, name, configured, connected, client_id, account_id?, tenant_id?, host_user?,
+  organizer?, connected_account, has_client_secret, has_webhook_secret?, connected_at, last_test_at, last_test_ok,
+  last_error, scopes:[…], stats:{meetings_active, meetings_pending, meetings_failed, imports_waiting, imports_failed, imported}}`.
+- `GET /integrations/:provider` → one status. Unknown provider → 404.
+- `PUT /integrations/:provider/config` — zoom `{account_id, client_id, client_secret?, host_user, webhook_secret?}`,
+  google_meet `{client_id, client_secret?}`, teams `{tenant_id, client_id, client_secret?, organizer}` (strict; secrets
+  optional when already stored; `webhook_secret: null` removes it). Changing an identity field (account/tenant/client id)
+  disconnects (tokens dropped, `connected:false`). Audit `integration.config` (`{provider, fields_changed, secret_changed}`).
+- `POST /integrations/:provider/test` → 200 `{ok, message, provider:status}`: zoom/teams fetch a token and make one
+  read call; success marks them **connected**; google_meet needs a connected account and lists one calendar event.
+  Provider errors are reported as `ok:false` + a plain-English hint (never the raw secret); 409 when not configured.
+  Audit `integration.test`.
+- `GET /integrations/google_meet/connect` → 302 to Google consent (`access_type=offline`, `prompt=consent`, state +
+  PKCE S256, 10 min, single use, provider `google_meet` in `oauth_states`), `?format=json` → `{auth_url}`;
+  `GET /integrations/google_meet/callback` → `/portal/admin/integrations?connected=google_meet` or `?error=<reason>`
+  (`invalid_state | access_denied | google_error | missing_code | no_refresh_token | token_exchange_failed | forbidden`).
+- `POST /integrations/:provider/disconnect` → google: revoke + drop tokens; zoom/teams: drop secrets + tokens.
+  Existing meetings stay at the provider; pending syncs then fail with "not connected". Audit `integration.disconnect`.
+- `PUT /integrations/settings {auto_import_recordings?: boolean, auto_youtube_privacy?: 'off'|'private'|'unlisted'}`.
+  Auto YouTube publish only happens when the channel is connected (§24); the super admin enabling it stands in for the
+  per-video checklist; `public` is never automatic.
+
+### 38.4 Classes (`classes.manage` / `classes.read`, teacher scope as everywhere)
+- `GET /integrations/available` (`classes.read`) → `[{provider, name, connected}]` for `vidyora_live`, `zoom`,
+  `google_meet`, `teams`, `external` (vidyora_live/external always connected) — the class form's choices.
+- `POST /classes` / `PATCH /classes/:id` accept `meeting_provider: 'vidyora_live'|'zoom'|'google_meet'|'teams'|'external'`
+  (optional; omitted = old behaviour). `external` needs `meeting_url` (400). Zoom/Meet/Teams must be connected (409
+  `CONFLICT` "Zoom is not connected…"); `meeting_url` is then ignored. The class **always saves**: the meeting is made by
+  a background job (`meeting.status:'pending'`). PATCH of `title`/`starts_at`/`duration_min` re-syncs (`update`); status
+  `cancelled` or `DELETE` deletes the provider meeting; un-cancelling re-creates it; switching provider deletes the old
+  meeting and creates the new one (switching to `vidyora_live` gives the class a fresh auto Jitsi fallback link).
+- Class JSON (staff) gains `meeting: {provider, status:'pending'|'ready'|'failed', error, external_id, sync_attempts,
+  recording_status, recording_error, recording_id, updated_at} | null` (null for VIDYORA Live / Jitsi / external);
+  `meeting_provider` is the provider key; `join_url`/`meeting_url` = the provider's **attendee** link once ready
+  (`join_url` null while pending/failed). Zoom `start_url` is never stored or listed.
+- Students (§21 MED 3 unchanged): `/student/classes` and dashboards carry `meeting_provider` but `join_url:null` and no
+  `meeting`; `POST /student/classes/:id/join` (enrolled, 15-min window) returns the provider attendee link; meeting not
+  ready → 409 "The Zoom meeting for this class is not ready yet…". Public endpoints never show provider links.
+- `GET /classes/:id/meeting` (`classes.read`, scope) → `{…meeting, provider_name, join_url, can_host}`; 404 when the class
+  has no provider meeting.
+- `POST /classes/:id/meeting/retry` (`classes.manage`, scope) → re-queues a pending/failed sync now (attempts reset) → 202.
+- `GET /classes/:id/meeting/host` (`classes.manage`, scope) → `{provider, host_url}`: Zoom = a **fresh** `start_url`
+  fetched from Zoom (sensitive: never stored, never sent to students, audited `class.meeting.host_link`); Meet/Teams =
+  the meeting link (the organiser signs in to their account). 409 while the meeting is not ready.
+- `POST /classes/:id/meeting/recording/check` (`classes.manage`, scope) → 202 `{recording_status}`: look for the cloud
+  recording now (also after `not_found`/`failed`).
+- `GET /classes/:id/meeting/participants` (`attendance.manage`, scope) → `{provider, available, reason?, participants:[{name,
+  email, joined_at, left_at, seconds, student_id, match:'email'|'name'|null}]}` from the Zoom participants report, Meet
+  `conferenceRecords/*/participants` or Teams attendance reports (matched to the batch's active students by email, then
+  exact name). Not available (plan/permission/not ended) → `available:false` + `reason`. The portal's "Mark present from
+  meeting report" sends the teacher-confirmed selection through the existing `PUT /classes/:id/attendance`.
+
+### 38.5 Jobs (primary only, `utils/jobs.js` lanes `meetings` and `imports` — never behind a YouTube upload)
+- **Sync**: one job per `class_meetings` row (key `meet:<id>`). Retry with backoff `INTEGRATIONS_RETRY_BASE_MS` (30 s) ×
+  2^(n-1), capped 30 min; 4xx errors (except 401 once, 408, 409-on-create, 429) are final; after 8 attempts → `failed`
+  (+ notification `meeting_sync_failed` to the batch teacher). `sync_version` guards edits made while a job runs (the job
+  then re-runs). Zoom create is not idempotent at Zoom (a crash between Zoom's answer and the DB write may leave one
+  orphan meeting); Google uses a deterministic event id + `requestId`, Teams `createOrGet` + `externalId`.
+- **Recording import**: candidates = synced meetings of non-cancelled classes, `auto_import_recordings` on, ended
+  ≥ `INTEGRATIONS_IMPORT_DELAY_MIN` (5) min ago (or status `completed`) and < 7 days ago. Poll backoff 5→10→20→40→60 min;
+  48 h after the end without a recording → `not_found`. Zoom `recording.completed` webhooks set `next_recording_at = now`.
+  Download: provider URL host must belong to the provider (or the configured base URL host); streamed to
+  `<UPLOADS_DIR>/recordings/<uuid>.<ext>.part` with `Range` resume after an interruption; refused before download when
+  `Content-Length` exceeds `RECORDING_UPLOAD_MAX_BYTES` or the free quota (§23), aborted when the stream does
+  (`recording_status:'failed'`, "quota exceeded"); no-progress stall `INTEGRATIONS_STALL_MS` (120 s). Magic bytes
+  checked (mp4/webm/m4a). Recording row: `source:'upload'`, `import_provider`, `import_ref` = provider file id
+  (UNIQUE → **never imported twice**, also not after the admin deleted it), `status processing → ready`,
+  `visibility:'enrolled'`, `created_by` = batch teacher (else class creator), title `"<class title> (<IST date>)"`; the
+  class `recording_url` is set to the player when empty; `recording_ready` notification (§27); optional auto YouTube
+  publish. Audit `recording.import` (`user_id` NULL) / `recording.import_failed`. Interrupted imports resume at boot.
+- Sweep every `INTEGRATIONS_SWEEP_MS` (15 s): pending syncs due, import candidates due, stale `importing` (> 30 min no
+  progress) re-queued. Circuit breakers `zoom`, `google_meet`, `teams` (5 failures → 30 s open); API timeout 20 s.
+- Recording JSON (staff) gains `import_provider` (`zoom|google_meet|teams|null`).
+
+### 38.6 Zoom webhook 🌐 `POST /api/v1/integrations/zoom/webhook`
+Verifies `x-zm-signature = v0=HMAC-SHA256(webhook_secret, "v0:{x-zm-request-timestamp}:{raw body}")` (constant-time,
+timestamp within `ZOOM_WEBHOOK_TOLERANCE_S` = 300 s) → else 401. `endpoint.url_validation` → `{plainToken,
+encryptedToken = HMAC-SHA256(secret, plainToken) hex}`. `recording.completed` for a known meeting → import queued;
+unknown meetings / other events → 200 `{received:true}` (ignored). No webhook secret configured → 404. Body ≤ 1 MB; the
+raw body is kept only for this path (`app.js` json `verify`). No CSRF issue (no cookie, no Origin).
+
+### 38.7 Env (all optional; defaults are the real endpoints — tests point them at the local mock)
+`ZOOM_API_BASE` (https://api.zoom.us/v2), `ZOOM_OAUTH_BASE` (https://zoom.us), `GOOGLE_OAUTH_AUTH_URL` /
+`GOOGLE_OAUTH_TOKEN_URL` / `GOOGLE_OAUTH_REVOKE_URL` (shared with §24), `GOOGLE_CALENDAR_BASE`
+(https://www.googleapis.com/calendar/v3), `GOOGLE_DRIVE_BASE` (https://www.googleapis.com/drive/v3), `GOOGLE_MEET_BASE`
+(https://meet.googleapis.com/v2), `GRAPH_BASE` (https://graph.microsoft.com/v1.0), `MS_LOGIN_BASE`
+(https://login.microsoftonline.com), `INTEGRATIONS_SWEEP_MS`, `INTEGRATIONS_RETRY_BASE_MS`, `INTEGRATIONS_IMPORT_DELAY_MIN`,
+`INTEGRATIONS_STALL_MS`, `ZOOM_WEBHOOK_TOLERANCE_S`.
+
+### 38.8 Portal
+- `/portal/admin/integrations` (menu Administration → "Meeting integrations", `settings.manage`): one card per provider
+  (`#int-zoom`, `#int-google_meet`, `#int-teams`, `data-connected`), status badge, credentials form (secrets write-only,
+  "•••• saved"), Save / Test connection / Connect (Google) / Disconnect, copyable redirect / webhook URLs, numbered setup
+  guide in simple English, import + auto-YouTube settings, `?connected=` / `?error=` banner.
+- Class form: "Where will the class happen?" (`meeting_provider` select; providers not connected are disabled with a hint;
+  "Other link" shows the URL field). Classes list: provider badge, meeting state ("Meeting ready" / "Creating meeting…" /
+  "Meeting failed — Retry"), "Start as host" (opens `GET …/meeting/host`), recording import state + "Check now".
+- Participation modal: "From the <provider> meeting" section listing provider participants and "Mark present from
+  meeting report" (preview + confirm → `PUT /classes/:id/attendance`).
+
+### 38.9 Limitations (told to the owner)
+Zoom cloud recording needs a paid Zoom plan (Pro or higher) and the participants report needs Pro+ with report
+permissions; all meetings are hosted by the one `host_user` (one licensed user hosts one meeting at a time — add more
+licences for parallel classes). Google Meet recording needs a Workspace edition with recording (Business Standard or
+higher / Education Plus etc.); students without Google accounts in the domain may have to be admitted ("knock");
+Meet participants need the Meet REST API. Teams needs Microsoft 365 with Teams, an application access policy for the
+organiser and transcription/recording allowed by meeting policy; recordings of channel meetings are not covered.

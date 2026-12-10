@@ -29,7 +29,7 @@ export default async function recordings(suite, ctx) {
         const page = await ctx.session(role, { width, height: 820 });
         const problems = [];
         for (const p of [...pages, 'recording']) {
-          const url = p === 'recording' ? `/portal/recording.html?id=${S.anyId || 1}` : `/portal/${p}.html`;
+          const url = p === 'recording' ? `/portal/recording?id=${S.anyId || 1}` : `/portal/${p}`;
           await ctx.goto(page, url);
           await page.waitForSelector('#main');
           await settled(page);
@@ -51,9 +51,9 @@ export default async function recordings(suite, ctx) {
 
   const admin = await ctx.session('admin');
   await suite.test('admin: list with storage meter + menu entry', async () => {
-    await ctx.goto(admin, '/portal/admin/recordings.html');
+    await ctx.goto(admin, '/portal/admin/recordings');
     await settled(admin);
-    assert(await admin.$('.sidebar a[href="/portal/admin/recordings.html"][aria-current="page"]'), 'menu entry active');
+    assert(await admin.$('.sidebar a[href="/portal/admin/recordings"][aria-current="page"]'), 'menu entry active');
     await admin.waitForSelector('#rec-list tbody tr');
     await admin.waitForSelector('#rec-storage:not([hidden])');
     includes(await admin.$eval('#rec-storage-text', (e) => e.textContent), 'GB');
@@ -132,9 +132,9 @@ export default async function recordings(suite, ctx) {
 
   await suite.test('teacher: recordings page lists own-scope recordings (no upload errors)', async () => {
     const t = await ctx.session('teacher');
-    await ctx.goto(t, '/portal/teacher/recordings.html');
+    await ctx.goto(t, '/portal/teacher/recordings');
     await settled(t);
-    assert(await t.$('.sidebar a[href="/portal/teacher/recordings.html"]'), 'teacher menu entry');
+    assert(await t.$('.sidebar a[href="/portal/teacher/recordings"]'), 'teacher menu entry');
     await t.waitForSelector('#rec-list');
     noErrors(t, [EXPECTED_HTTP]);
     await t.closeAll();
@@ -142,9 +142,9 @@ export default async function recordings(suite, ctx) {
 
   await suite.test('student: library groups by course, search, Watch → player plays + remembers position locally', async () => {
     const s = await ctx.session('student');
-    await ctx.goto(s, '/portal/student/recordings.html');
+    await ctx.goto(s, '/portal/student/recordings');
     await settled(s);
-    assert(await s.$('.sidebar a[href="/portal/student/recordings.html"]'), 'student menu entry');
+    assert(await s.$('.sidebar a[href="/portal/student/recordings"]'), 'student menu entry');
     await waitText(s, '#main', S.upTitle);
     assert(await s.$('.rec-group__title'), 'grouped by course');
     await s.type('#sr-search', 'QA Upload');
@@ -166,7 +166,7 @@ export default async function recordings(suite, ctx) {
   });
 
   await suite.test('admin: delete the uploaded recording (confirm)', async () => {
-    await ctx.goto(admin, '/portal/admin/recordings.html');
+    await ctx.goto(admin, '/portal/admin/recordings');
     await settled(admin);
     await tap(admin, `[data-action="delete"][data-id="${S.upId}"]`);
     await confirmModal(admin);
@@ -178,9 +178,9 @@ export default async function recordings(suite, ctx) {
 
   await suite.test('super admin: YouTube setup — redirect URI, save client (secret write-only), connect link', async () => {
     const p = await ctx.session('super');
-    await ctx.goto(p, '/portal/admin/youtube.html');
+    await ctx.goto(p, '/portal/admin/youtube');
     await settled(p);
-    assert(await p.$('.sidebar a[href="/portal/admin/youtube.html"]'), 'super admin menu entry');
+    assert(await p.$('.sidebar a[href="/portal/admin/youtube"]'), 'super admin menu entry');
     includes(await p.$eval('#yt-redirect-uri', (e) => e.textContent || e.value), '/api/v1/youtube/callback');
     eq(await p.$eval('#yt-state', (e) => e.dataset.configured), '0');
     await p.$eval('#yt-client-id', (e) => { e.value = ''; });
@@ -196,7 +196,7 @@ export default async function recordings(suite, ctx) {
     noErrors(p, [EXPECTED_HTTP]);
     await p.closeAll();
     // admin (no youtube.manage) is refused
-    await ctx.goto(admin, '/portal/admin/youtube.html');
-    await admin.waitForFunction(() => location.pathname.endsWith('/403.html'));
+    await ctx.goto(admin, '/portal/admin/youtube');
+    await admin.waitForFunction(() => location.pathname.endsWith('/403'));
   });
 }

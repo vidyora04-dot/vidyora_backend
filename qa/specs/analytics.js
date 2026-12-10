@@ -28,7 +28,7 @@ export default async function analytics(suite, ctx) {
   // ---------- participation ----------
   await suite.test('teacher: Participation from the past classes list → who joined, times, minutes, attendance; CSV', async () => {
     const page = await ctx.session('teacher');
-    await ctx.goto(page, '/portal/teacher/classes.html?scope=past');
+    await ctx.goto(page, '/portal/teacher/classes?scope=past');
     await clickInRow(page, SEED_CLASS, '[data-action="participation"]');
     await page.waitForSelector('.modal #part-summary');
     const t = await textOf(page, '.modal');
@@ -54,7 +54,7 @@ export default async function analytics(suite, ctx) {
     const c = (await tApi.post('/classes', { batch_id: neet.id, title: `Physics ${XSS}`, starts_at: new Date(Date.now() - 10 * 60e3).toISOString(), duration_min: 60 })).data;
     eq((await tApi.post(`/classes/${c.id}/start`)).status, 200, 'start');
     const page = await ctx.session('admin');
-    await ctx.goto(page, '/portal/admin/classes.html');
+    await ctx.goto(page, '/portal/admin/classes');
     await clickInRow(page, 'Physics <img', '[data-action="attendance"]');
     await page.waitForSelector('.modal [data-participation]');
     await tap(page, '.modal [data-participation]');
@@ -78,7 +78,7 @@ export default async function analytics(suite, ctx) {
     assert(rec && rec.stream_url, 'seeded recording with a file');
     // a fresh view by the student today (first view per user/day is recorded when the stream is opened)
     const sp = await ctx.session('student');
-    await ctx.goto(sp, `/portal/recording.html?id=${rec.id}`);
+    await ctx.goto(sp, `/portal/recording?id=${rec.id}`);
     await sp.waitForSelector('#rec-video');
     eq(await sp.$('#rec-viewers'), null, 'students get no viewer analytics');
     const st = await sp.evaluate((u) => fetch(u, { headers: { Range: 'bytes=0-99' } }).then((r) => r.status), rec.stream_url);
@@ -86,7 +86,7 @@ export default async function analytics(suite, ctx) {
     await sp.closeAll();
 
     const page = await ctx.session('teacher');
-    await ctx.goto(page, `/portal/recording.html?id=${rec.id}`);
+    await ctx.goto(page, `/portal/recording?id=${rec.id}`);
     await page.waitForSelector('#rec-viewers-summary');
     const t = await textOf(page, '#rec-viewers');
     includes(t, 'Rohan Gupta');
@@ -97,9 +97,9 @@ export default async function analytics(suite, ctx) {
     includes(t, `1 of ${n} enrolled students watched`);
     includes(await textOf(page, '#rec-not-watched'), `Not watched yet (${n - 1})`);
     // list page shows the view count and links to the analytics
-    await ctx.goto(page, '/portal/teacher/recordings.html');
-    await page.waitForSelector(`a[href="/portal/recording.html?id=${rec.id}#rec-viewers"]`);
-    const viewsCell = (await page.$eval(`a[href="/portal/recording.html?id=${rec.id}#rec-viewers"]`, (a) => a.textContent)).trim();
+    await ctx.goto(page, '/portal/teacher/recordings');
+    await page.waitForSelector(`a[href="/portal/recording?id=${rec.id}#rec-viewers"]`);
+    const viewsCell = (await page.$eval(`a[href="/portal/recording?id=${rec.id}#rec-viewers"]`, (a) => a.textContent)).trim();
     assert(Number(viewsCell.split(' ')[0]) >= 2, `views column: ${viewsCell}`);
     noErrors(page, [EXPECTED_HTTP]);
     await page.closeAll();
@@ -108,7 +108,7 @@ export default async function analytics(suite, ctx) {
   // ---------- audit log ----------
   await suite.test('audit log: action / entity / user / IST date filters, chips, URL state, empty range', async () => {
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/audit.html');
+    await ctx.goto(page, '/portal/admin/audit');
     await page.waitForSelector('#list table');
     // entity options come from /audit-logs/facets
     await page.waitForFunction(() => document.querySelectorAll('#a-entity option').length > 1);
@@ -149,7 +149,7 @@ export default async function analytics(suite, ctx) {
 
   await suite.test('audit log: super admin CSV export follows the filters and is itself audited; admin has no export', async () => {
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/audit.html?action=login');
+    await ctx.goto(page, '/portal/admin/audit?action=login');
     await page.waitForSelector('#list table');
     const href = await page.$eval('#a-export', (a) => a.getAttribute('href'));
     assert(href.startsWith('/api/v1/exports/audit-logs.csv?') && href.includes('action=login'), href);
@@ -174,7 +174,7 @@ export default async function analytics(suite, ctx) {
   await suite.test('admin dashboard insights: KPIs match the API, accessible charts with table fallback, filters', async () => {
     // a little data so every card has something: an answered doubt and a submitted test exist in the seed
     const page = await ctx.session('admin');
-    await ctx.goto(page, '/portal/admin/index.html');
+    await ctx.goto(page, '/portal/admin/');
     await page.waitForSelector('#insights #ins-kpis');
     const api = await page.evaluate(() => fetch(`/api/v1/reports/insights?from=${encodeURIComponent(new Date(Date.now() - 30 * 86400e3).toISOString())}`).then((r) => r.json()).then((j) => j.data));
     const kpi = (k) => page.$eval(`[data-kpi="${k}"] .kpi__value`, (el) => el.textContent.trim());
@@ -210,8 +210,8 @@ export default async function analytics(suite, ctx) {
   await suite.test('system health (super admin): RAG cards for server, email, storage, YouTube, AI', async () => {
     const page = await ctx.session('super');
     const hrefs = await page.$$eval('.sidebar .nav-link', (as) => as.map((a) => a.getAttribute('href')));
-    assert(hrefs.includes('/portal/admin/system-health.html'), 'menu entry for super admin');
-    await ctx.goto(page, '/portal/admin/system-health.html');
+    assert(hrefs.includes('/portal/admin/system-health'), 'menu entry for super admin');
+    await ctx.goto(page, '/portal/admin/system-health');
     await page.waitForSelector('#h-grid [data-check="server"]');
     const rag = (k) => page.$eval(`[data-check="${k}"]`, (el) => el.dataset.rag);
     eq(await rag('server'), 'green', 'server ready');
@@ -244,10 +244,10 @@ export default async function analytics(suite, ctx) {
     for (const role of ['admin', 'teacher']) {
       const page = await ctx.session(role);
       const hrefs = await page.$$eval('.sidebar .nav-link', (as) => as.map((a) => a.getAttribute('href')));
-      assert(!hrefs.includes('/portal/admin/system-health.html') && !hrefs.includes('/portal/admin/audit.html'), `${role} menu`);
-      await ctx.goto(page, '/portal/admin/system-health.html');
+      assert(!hrefs.includes('/portal/admin/system-health') && !hrefs.includes('/portal/admin/audit'), `${role} menu`);
+      await ctx.goto(page, '/portal/admin/system-health');
       await page.waitForSelector('.status-page__code');
-      assert(page.url().includes('/portal/403.html'), page.url());
+      assert(page.url().includes('/portal/403'), page.url());
       await page.closeAll();
     }
   });
@@ -256,10 +256,10 @@ export default async function analytics(suite, ctx) {
   await suite.test('360 px: dashboard insights, audit, system health, recording viewers, participation fit the screen', async () => {
     const rec = (await tApi.get(`/recordings?search=${encodeURIComponent('Laws of Motion')}`)).data.find((r) => r.title === SEED_CLASS);
     const checks = [
-      ['super', '/portal/admin/index.html', '#ins-kpis'],
-      ['super', '/portal/admin/audit.html', '#list table'],
-      ['super', '/portal/admin/system-health.html', '#h-grid .health-card'],
-      ['teacher', `/portal/recording.html?id=${rec.id}`, '#rec-viewers-summary'],
+      ['super', '/portal/admin/', '#ins-kpis'],
+      ['super', '/portal/admin/audit', '#list table'],
+      ['super', '/portal/admin/system-health', '#h-grid .health-card'],
+      ['teacher', `/portal/recording?id=${rec.id}`, '#rec-viewers-summary'],
     ];
     const pages = {};
     for (const [role, url, sel] of checks) {
@@ -272,7 +272,7 @@ export default async function analytics(suite, ctx) {
       assert(over <= 1, `${url}: horizontal overflow ${over}px`);
     }
     const page = pages.teacher;
-    await ctx.goto(page, '/portal/teacher/classes.html?scope=past');
+    await ctx.goto(page, '/portal/teacher/classes?scope=past');
     await clickInRow(page, SEED_CLASS, '[data-action="participation"]');
     await page.waitForSelector('.modal #part-summary');
     const modalOver = await page.$eval('.modal', (m) => m.getBoundingClientRect().right - window.innerWidth);

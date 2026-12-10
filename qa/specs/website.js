@@ -4,10 +4,10 @@
 import { assert, eq, includes, noErrors, waitText, textOf, clickText, sleep } from '../lib/harness.js';
 
 export const PAGES = [
-  '/', '/about.html', '/contact.html', '/demo.html', '/free-sessions.html', '/teachers.html', '/videos.html',
-  '/privacy.html', '/terms.html',
-  '/courses/index.html', '/courses/school.html', '/courses/neet.html', '/courses/jee.html', '/courses/nursing.html',
-  '/course.html?slug=neet-complete', '/course.html?slug=bsc-nursing',
+  '/', '/about', '/contact', '/demo', '/free-sessions', '/teachers', '/videos',
+  '/privacy', '/terms',
+  '/courses/', '/courses/school', '/courses/neet', '/courses/jee', '/courses/nursing',
+  '/course?slug=neet-complete', '/course?slug=bsc-nursing',
 ];
 
 // Deterministic fixtures served through request interception, so profile / video rendering is tested
@@ -83,7 +83,7 @@ export default async function website(suite, ctx) {
         if (info.overflow > 1) problems.push(`${p}: horizontal overflow ${info.overflow}px (${info.wide.join(', ')})`);
         const errs = page.takeErrors(ALLOW_MISSING);
         if (errs.length) problems.push(`${p}: ${errs.join(' ; ')}`);
-        if (p === '/' || p === '/courses/index.html') await ctx.screenshot(page, `website${p.replace(/\W+/g, '-')}-${width}`);
+        if (p === '/' || p === '/courses/') await ctx.screenshot(page, `website${p.replace(/\W+/g, '-')}-${width}`);
       }
       // 404 page
       const r404 = await page.goto(ctx.url('/no-such-page-xyz'), { waitUntil: 'networkidle0' });
@@ -100,12 +100,12 @@ export default async function website(suite, ctx) {
     await ctx.goto(page, '/');
     const visible = await page.$eval('#site-nav', (n) => getComputedStyle(n).display !== 'none' && n.getBoundingClientRect().height > 0);
     assert(visible, 'desktop nav visible');
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#site-nav a[href="/courses/neet.html"]')]);
-    eq(new URL(page.url()).pathname, '/courses/neet.html');
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#site-nav a[href="/courses/neet"]')]);
+    eq(new URL(page.url()).pathname, '/courses/neet');
     // header stays on one line with the Teachers + Videos links
     const navFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth
-      && document.querySelector('#site-nav a[href="/teachers.html"]').getBoundingClientRect().width > 0
-      && document.querySelector('#site-nav a[href="/videos.html"]').getBoundingClientRect().width > 0);
+      && document.querySelector('#site-nav a[href="/teachers"]').getBoundingClientRect().width > 0
+      && document.querySelector('#site-nav a[href="/videos"]').getBoundingClientRect().width > 0);
     assert(navFits, 'desktop nav shows Teachers + Videos without overflow');
     noErrors(page, ALLOW_MISSING);
     await page.closeAll();
@@ -119,24 +119,24 @@ export default async function website(suite, ctx) {
     await page.click('.nav-toggle');
     await page.waitForFunction(() => document.querySelector('#site-nav').classList.contains('is-open'));
     eq(await page.$eval('.nav-toggle', (b) => b.getAttribute('aria-expanded')), 'true', 'aria-expanded');
-    for (const href of ['/teachers.html', '/videos.html', '/demo.html', '/about.html']) {
+    for (const href of ['/teachers', '/videos', '/demo', '/about']) {
       assert(await page.$eval(`#site-nav a[href="${href}"]`, (a) => a.getBoundingClientRect().height > 0), `mobile menu has ${href}`);
     }
-    const linkVisible = await page.$eval('#site-nav a[href="/courses/jee.html"]', (a) => { const r = a.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top < window.innerHeight; });
+    const linkVisible = await page.$eval('#site-nav a[href="/courses/jee"]', (a) => { const r = a.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top < window.innerHeight; });
     assert(linkVisible, 'menu link visible when open');
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('#site-nav').classList.contains('is-open'));
     await page.click('.nav-toggle');
     await page.waitForFunction(() => document.querySelector('#site-nav').classList.contains('is-open'));
-    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#site-nav a[href="/courses/jee.html"]')]);
-    eq(new URL(page.url()).pathname, '/courses/jee.html');
+    await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#site-nav a[href="/courses/jee"]')]);
+    eq(new URL(page.url()).pathname, '/courses/jee');
     noErrors(page, ALLOW_MISSING);
     await page.closeAll();
   });
 
   await suite.test('course catalog lists all courses and filters by category', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/courses/index.html');
+    await ctx.goto(page, '/courses/');
     await page.waitForFunction(() => document.querySelectorAll('[data-catalog-grid] h3, [data-catalog-grid] .card').length > 0);
     const all = await page.$$eval('[data-catalog-grid] > *', (els) => els.length);
     eq(all, 11, 'all courses count');
@@ -154,7 +154,7 @@ export default async function website(suite, ctx) {
     eq(await page.$$eval('[data-catalog-grid] > *', (els) => els.length), 2, 'competitive count');
     // open a course detail from the grid
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), clickText(page, '[data-catalog-grid] a', 'View course')]);
-    assert(page.url().includes('/course.html?slug='), `detail url ${page.url()}`);
+    assert(page.url().includes('/course?slug='), `detail url ${page.url()}`);
     await page.waitForSelector('[data-detail-body]:not([hidden])');
     noErrors(page);
     await page.closeAll();
@@ -162,15 +162,15 @@ export default async function website(suite, ctx) {
 
   await suite.test('course detail shows title, fee, subjects; unknown slug shows not-found state', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/course.html?slug=neet-complete');
+    await ctx.goto(page, '/course?slug=neet-complete');
     await page.waitForSelector('[data-detail-body]:not([hidden])');
     const t = await textOf(page, 'main');
     includes(t, 'NEET Complete'); includes(t, 'Botany'); includes(t, 'Zoology');
     assert(/65,000/.test(t), 'fee shown');
-    const demoHref = await page.$eval('main a[href^="/demo.html?course"]', (a) => a.getAttribute('href')).catch(() => '');
+    const demoHref = await page.$eval('main a[href^="/demo?course"]', (a) => a.getAttribute('href')).catch(() => '');
     includes(demoHref, 'course=', 'book demo link carries course');
     noErrors(page);
-    await ctx.goto(page, '/course.html?slug=does-not-exist');
+    await ctx.goto(page, '/course?slug=does-not-exist');
     await page.waitForSelector('[data-detail-error]:not([hidden])');
     noErrors(page, [/status of 404/]);
     await page.closeAll();
@@ -178,7 +178,7 @@ export default async function website(suite, ctx) {
 
   await suite.test('demo booking form validates and submits (lead reaches admin)', async () => {
     const page = await ctx.newPage({ width: 360, height: 800 });
-    await ctx.goto(page, '/demo.html?course=NEET%20Complete');
+    await ctx.goto(page, '/demo?course=NEET%20Complete');
     const form = 'form[data-enquiry-form][data-type="demo"]';
     eq(await page.$eval(`${form} [name="course_interest"]`, (s) => s.value), 'NEET Complete', 'course preselected from ?course=');
     await page.click(`${form} [type="submit"]`);
@@ -204,7 +204,7 @@ export default async function website(suite, ctx) {
 
   await suite.test('contact form requires a message and submits', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/contact.html');
+    await ctx.goto(page, '/contact');
     const form = 'form[data-enquiry-form][data-type="contact"]';
     await page.type(`${form} [name="name"]`, 'QA Contact Person');
     await page.type(`${form} [name="phone"]`, '9876501234');
@@ -222,7 +222,7 @@ export default async function website(suite, ctx) {
 
   await suite.test('free sessions list + reserve a seat', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/free-sessions.html');
+    await ctx.goto(page, '/free-sessions');
     await page.waitForFunction(() => [...document.querySelectorAll('[data-free-sessions] button')].some((b) => b.textContent.includes('Reserve my seat')));
     const t = await textOf(page, '[data-free-sessions]');
     includes(t, 'Free Demo: Limits Made Easy');
@@ -243,7 +243,7 @@ export default async function website(suite, ctx) {
 
   await suite.test('teachers page reflects the real API (profiles, "coming soon" or error + retry)', async () => {
     const page = await ctx.newPage({ width: 360, height: 800 });
-    await ctx.goto(page, '/teachers.html');
+    await ctx.goto(page, '/teachers');
     await page.waitForFunction(() => !document.querySelector('[data-teacher-grid]').hasAttribute('aria-busy'));
     const grid = await textOf(page, '[data-teacher-grid]');
     if (missing.includes('teachers')) {
@@ -264,7 +264,7 @@ export default async function website(suite, ctx) {
   await suite.test('teacher profiles: cards, subject filter, read more; home + landing pages use them', async () => {
     const page = await ctx.newPage({ width: 1280 });
     await intercept(page, ctx.origin, { '/api/v1/public/teachers': () => ({ data: FAKE_TEACHERS }) });
-    await ctx.goto(page, '/teachers.html?subject=physics');
+    await ctx.goto(page, '/teachers?subject=physics');
     await page.waitForSelector('[data-teacher-grid] .teacher-card');
     eq(await page.$$eval('[data-teacher-grid] .teacher-card', (n) => n.length), 1, '?subject= deep link filters');
     eq(await page.$eval('[data-subject="Physics"]', (b) => b.getAttribute('aria-pressed')), 'true');
@@ -284,7 +284,7 @@ export default async function website(suite, ctx) {
     await page.waitForSelector('#teachers .teacher-card--profile');
     const home = await textOf(page, '#teachers');
     includes(home, 'Vikram Singh'); assert(!home.includes('Physics Faculty'), 'generic cards replaced');
-    await ctx.goto(page, '/courses/nursing.html');
+    await ctx.goto(page, '/courses/nursing');
     await page.waitForSelector('#teachers:not([hidden]) .teacher-card--profile');
     const nursing = await textOf(page, '#teachers');
     includes(nursing, 'Neha Thomas'); assert(!nursing.includes('Vikram Singh'), 'landing filtered by subject');
@@ -296,18 +296,18 @@ export default async function website(suite, ctx) {
     const page = await ctx.newPage({ width: 360, height: 800 });
     let mode = 'error';
     await intercept(page, ctx.origin, { '/api/v1/public/teachers': () => (mode === 'error' ? { status: 500 } : { data: mode === 'empty' ? [] : FAKE_TEACHERS }) });
-    await ctx.goto(page, '/teachers.html');
+    await ctx.goto(page, '/teachers');
     await waitText(page, '[data-teacher-grid] [role="alert"]', 'could not load teacher profiles');
     mode = 'ok';
     await clickText(page, '[data-teacher-grid] button', 'Try again');
     await page.waitForSelector('[data-teacher-grid] .teacher-card');
     noErrors(page, [/status of 500/]);
     mode = 'empty';
-    await ctx.goto(page, '/teachers.html');
+    await ctx.goto(page, '/teachers');
     await waitText(page, '[data-teacher-grid]', 'Faculty profiles coming soon');
     await ctx.goto(page, '/');
     includes(await textOf(page, '#teachers'), 'Physics Faculty', 'generic cards kept');
-    await ctx.goto(page, '/courses/neet.html');
+    await ctx.goto(page, '/courses/neet');
     assert(await page.$eval('#teachers', (n) => n.hidden), 'landing teachers section stays hidden');
     noErrors(page);
     await page.closeAll();
@@ -317,7 +317,7 @@ export default async function website(suite, ctx) {
     const page = await ctx.newPage({ width: 360, height: 800 });
     let mode = 'ok';
     await intercept(page, ctx.origin, { '/api/v1/public/videos': () => ({ data: mode === 'ok' ? FAKE_VIDEOS : [] }) });
-    await ctx.goto(page, '/videos.html');
+    await ctx.goto(page, '/videos');
     await page.waitForSelector('[data-video-grid] .video-card');
     eq(await page.$$eval('[data-video-grid] .video-card', (n) => n.length), 2, 'invalid video id skipped');
     eq(await page.$$eval('iframe', (n) => n.length), 0, 'no iframe before play');
@@ -328,13 +328,13 @@ export default async function website(suite, ctx) {
     const src = await page.$eval('.video-card iframe', (f) => f.src);
     assert(src.startsWith('https://www.youtube-nocookie.com/embed/ZyXwVuTsRq1'), `nocookie embed (${src})`);
     // CSP: the backend should allow frame-src youtube-nocookie on website pages (ARCHITECTURE §24/§25).
-    const csp = (await fetch(ctx.url('/videos.html'))).headers.get('content-security-policy') || '';
+    const csp = (await fetch(ctx.url('/videos'))).headers.get('content-security-policy') || '';
     const cspAllows = /frame-src[^;]*youtube-nocookie/.test(csp);
     if (!cspAllows) console.log('    (note: server CSP has no frame-src for youtube-nocookie yet — the embed is blocked until it does)');
     await sleep(300);
     noErrors(page, cspAllows ? [] : [/Refused to frame/]);
     mode = 'empty';
-    await ctx.goto(page, '/videos.html');
+    await ctx.goto(page, '/videos');
     await waitText(page, '[data-video-grid]', 'Free video lessons coming soon');
     noErrors(page);
     await page.closeAll();
@@ -363,15 +363,20 @@ export default async function website(suite, ctx) {
   await suite.test('every internal link on every page returns 200', async () => {
     const page = await ctx.newPage();
     const links = new Set();
-    for (const p of [...PAGES, '/404.html']) {
+    const htmlLinks = [];
+    for (const p of [...PAGES, '/404']) {
       await ctx.goto(page, p);
       await sleep(100);
-      const hrefs = await page.$$eval('a[href]', (as) => as.map((a) => a.href));
+      // In-page anchors (skip link "#main") are not links to another page (the 404 page is visited at /404 → 404).
+      const hrefs = await page.$$eval('a[href]:not([href^="#"])', (as) => as.map((a) => a.href));
       hrefs.forEach((h) => {
         const u = new URL(h);
         if (u.origin === ctx.origin) links.add(u.pathname + u.search);
+        if (/\.html(?:[?#]|$)/.test(h)) htmlLinks.push(`${p}: ${h}`);
       });
     }
+    // §37 clean URLs: no link on any page may point at a .html URL.
+    assert(!htmlLinks.length, `.html links:\n    ${htmlLinks.join('\n    ')}`);
     page.takeErrors();
     await page.closeAll();
     const bad = [];
@@ -383,5 +388,31 @@ export default async function website(suite, ctx) {
     assert(!bad.length, `broken links:\n    ${bad.join('\n    ')}`);
     // also sitemap + robots
     for (const f of ['/sitemap.xml', '/robots.txt']) eq((await fetch(ctx.url(f))).status, 200, f);
+  });
+
+  await suite.test('§37 legacy .html URLs redirect to clean URLs (query kept) and land on the page', async () => {
+    const page = await ctx.newPage();
+    const cases = [
+      ['/about.html', '/about'],
+      ['/courses/index.html', '/courses/'],
+      ['/courses/neet.html?utm_source=mail', '/courses/neet?utm_source=mail'],
+      ['/course.html?slug=neet-complete', '/course?slug=neet-complete'],
+      ['/index.html', '/'],
+      ['/courses', '/courses/'],
+      ['/about/', '/about'],
+      ['/portal/login.html?next=%2Fportal%2Fstudent%2Ftests.html', '/portal/login?next=%2Fportal%2Fstudent%2Ftests.html'],
+    ];
+    for (const [from, to] of cases) {
+      const res = await page.goto(ctx.url(from), { waitUntil: 'networkidle0' });
+      const u = new URL(page.url());
+      eq(u.pathname + u.search, to, from);
+      assert([200, 304].includes(res.status()), `${from} final status ${res.status()}`);
+      const chain = res.request().redirectChain();
+      assert(chain.length === 1 && chain[0].response().status() === 301, `${from}: one 301 hop`);
+    }
+    const missing = await page.goto(ctx.url('/no-such-page.html'), { waitUntil: 'networkidle0' });
+    eq(missing.status(), 404, 'unknown .html → 404');
+    page.takeErrors();
+    await page.closeAll();
   });
 }

@@ -135,7 +135,7 @@ export function enroll(user, batchId, studentId) {
     notify([studentId], {
       type: 'enrollment_added', title: `You have been enrolled in ${b.name}`,
       body: `${b.course_title}${b.teacher_name ? ` · Teacher: ${b.teacher_name}` : ''}${b.schedule_note ? ` · ${b.schedule_note}` : ''}`,
-      link: '/portal/student/courses.html',
+      link: '/portal/student/courses',
     });
     return { ...e, student_name: s.name, batch_name: b.name, enrolled_count: activeCount(batchId), max_students: b.max_students };
   });

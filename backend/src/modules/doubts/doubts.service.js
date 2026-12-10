@@ -75,7 +75,7 @@ export function answer(user, id, text, upload) {
   const out = shapeDoubt(db.prepare(`${DOUBT_SELECT} WHERE d.id = ?`).get(id));
   notify([d.student_id], {
     type: 'doubt_answered', title: 'Your doubt has been answered',
-    body: `${out.answered_by_name} answered: ${out.question.slice(0, 140)}`, link: '/portal/student/doubts.html',
+    body: `${out.answered_by_name} answered: ${out.question.slice(0, 140)}`, link: '/portal/student/doubts',
   });
   return out;
 }

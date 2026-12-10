@@ -3,7 +3,7 @@
 //  · sign-in second step with a TOTP code (wrong code inline first), then with a recovery code (codes-left notice)
 //  · Profile sessions list: "This device", revoke another device, sign out all others, revoke this device → login
 //  · admin users page: 2FA badge, Sessions modal (revoke one / sign out everywhere), super admin "Reset 2FA"
-//  · policy: Settings → Security requires 2FA for teachers → a teacher lands on security-setup.html, enrols and
+//  · policy: Settings → Security requires 2FA for teachers → a teacher lands on /portal/security-setup, enrols and
 //    reaches the teacher dashboard; an already signed-in teacher is redirected there too (api.js / requireAuth)
 // TOTP is computed here with node:crypto (RFC 6238: HMAC-SHA1, 6 digits, 30 s). Replay protection (§35.1) means a
 // step can be used once per user, so codes are taken for max(now, last used + 1) — at most now + 1 (accepted ±1).
@@ -96,7 +96,7 @@ export default async function security2fa(suite, ctx) {
 
   /** Fill e-mail + password on the login page; waits for the 2FA step. */
   async function passwordStep(page, u) {
-    await ctx.goto(page, '/portal/login.html');
+    await ctx.goto(page, '/portal/login');
     await page.waitForSelector('#login-form [name="email"]');
     await page.type('#login-form [name="email"]', u.email);
     await page.type('#login-form [name="password"]', u.password);
@@ -156,7 +156,7 @@ export default async function security2fa(suite, ctx) {
       const page = await ctx.newPage({ width: 390, height: 844 });
       pages.a = page;
       await ctx.login(page, student.email, student.password);
-      await ctx.goto(page, '/portal/profile.html');
+      await ctx.goto(page, '/portal/profile');
       await page.waitForSelector('#sec-2fa [data-2fa-enable]');
       eq(await page.$eval('#sec-2fa-status', (el) => el.dataset.enabled), 'false', '2FA initially off:');
       await page.click('#sec-2fa [data-2fa-enable]');
@@ -210,7 +210,7 @@ export default async function security2fa(suite, ctx) {
 
     await suite.test('Profile sessions: this device badge, revoke another device, sign out others, sign out here', async () => {
       const page = pages.c;
-      await ctx.goto(page, '/portal/profile.html');
+      await ctx.goto(page, '/portal/profile');
       await page.waitForSelector('#sec-sessions [data-this-device]');
       const rows = await page.$$eval('#sec-sessions tbody tr', (trs) => trs.length);
       assert(rows >= 3, `expected ≥ 3 sessions (profile, TOTP, recovery), got ${rows}`);
@@ -237,7 +237,7 @@ export default async function security2fa(suite, ctx) {
       // Revoke the current session = sign out here.
       await tap(page, '#sec-sessions [data-current="true"]');
       await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), confirmModal(page)]);
-      assert(pathOf(page).startsWith('/portal/login.html'), `after revoking this device: ${pathOf(page)}`);
+      assert(pathOf(page).startsWith('/portal/login'), `after revoking this device: ${pathOf(page)}`);
       noErrors(page, ALLOW);
     });
 
@@ -252,7 +252,7 @@ export default async function security2fa(suite, ctx) {
         jars.push(j);
       }
       const page = await ctx.session('super');
-      await ctx.goto(page, `/portal/admin/users.html?tab=student&search=${encodeURIComponent(student.email)}`);
+      await ctx.goto(page, `/portal/admin/users?tab=student&search=${encodeURIComponent(student.email)}`);
       await waitText(page, '#list', student.name);
       await waitText(page, '#list .badge', '2FA');
       await tap(page, `[data-action="sessions"][data-id="${student.id}"]`);
@@ -283,7 +283,7 @@ export default async function security2fa(suite, ctx) {
       assert(!(await page.$(`[data-action="reset2fa"][data-id="${student.id}"]`)), 'Reset 2FA hidden once 2FA is off');
       // A plain admin never sees Reset 2FA.
       const ad = await ctx.session('admin');
-      await ctx.goto(ad, '/portal/admin/users.html?tab=teacher');
+      await ctx.goto(ad, '/portal/admin/users?tab=teacher');
       await settled(ad);
       eq(await ad.$('[data-action="reset2fa"]'), null, 'admin has no Reset 2FA:');
       noErrors(page, ALLOW);
@@ -292,7 +292,7 @@ export default async function security2fa(suite, ctx) {
 
     await suite.test('policy: Settings → Security requires 2FA for teachers → forced enrollment → teacher dashboard', async () => {
       const admin = await ctx.session('super');
-      await ctx.goto(admin, '/portal/admin/settings.html');
+      await ctx.goto(admin, '/portal/admin/settings');
       await admin.waitForSelector('#security-form [name="require_2fa_roles"][value="teacher"]');
       const checked = await admin.$eval('#security-form [value="teacher"]', (el) => el.checked);
       if (!checked) await admin.click('#security-form [value="teacher"]');
@@ -305,21 +305,21 @@ export default async function security2fa(suite, ctx) {
       // An already signed-in teacher (seeded) is blocked by the API and sent to the setup page.
       const seeded = await ctx.newPage();
       await ctx.login(seeded, USERS.teacher).catch(() => {});
-      await seeded.waitForFunction(() => location.pathname.endsWith('/security-setup.html'), { timeout: 15000 });
+      await seeded.waitForFunction(() => location.pathname.endsWith('/security-setup'), { timeout: 15000 });
       const blocked = await seeded.evaluate(() => fetch('/api/v1/classes').then(async (x) => ({ status: x.status, body: await x.json() })));
       eq(blocked.status, 403, 'blocked endpoint status:');
       eq(blocked.body.error.code, 'TWO_FACTOR_REQUIRED', 'blocked endpoint code:');
       await seeded.waitForSelector('[data-signout]');
       await Promise.all([seeded.waitForNavigation({ waitUntil: 'networkidle0' }), seeded.click('[data-signout]')]);
-      assert(pathOf(seeded).startsWith('/portal/login.html'), `sign out from setup page: ${pathOf(seeded)}`);
+      assert(pathOf(seeded).startsWith('/portal/login'), `sign out from setup page: ${pathOf(seeded)}`);
 
-      // The new teacher signs in → security-setup.html?next=… → enrols → teacher dashboard.
+      // The new teacher signs in → /portal/security-setup?next=… → enrols → teacher dashboard.
       const page = await ctx.newPage({ width: 390, height: 844 });
-      await ctx.goto(page, '/portal/login.html');
+      await ctx.goto(page, '/portal/login');
       await page.type('#login-form [name="email"]', teacher.email);
       await page.type('#login-form [name="password"]', teacher.password);
       await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#login-form [type="submit"]')]);
-      await page.waitForFunction(() => location.pathname.endsWith('/security-setup.html'), { timeout: 15000 });
+      await page.waitForFunction(() => location.pathname.endsWith('/security-setup'), { timeout: 15000 });
       includes(pathOf(page), 'next=', 'setup page keeps the destination:');
       await waitText(page, 'h1', 'Set up two-step verification');
       await enroll(page, '#ss-flow', teacher);
@@ -327,8 +327,8 @@ export default async function security2fa(suite, ctx) {
       assert(pathOf(page).startsWith('/portal/teacher/'), `after enrollment: ${pathOf(page)}`);
       await page.waitForSelector('.sidebar .nav-link');
       // Visiting the setup page again just continues (2FA already on).
-      await page.goto(ctx.url('/portal/security-setup.html?next=%2Fportal%2Fprofile.html')).catch(() => {});
-      await page.waitForFunction(() => location.pathname === '/portal/profile.html', { timeout: 15000 });
+      await page.goto(ctx.url('/portal/security-setup?next=%2Fportal%2Fprofile.html')).catch(() => {});
+      await page.waitForFunction(() => location.pathname === '/portal/profile', { timeout: 15000 });
       noErrors(page, ALLOW);
       noErrors(admin, ALLOW);
     });

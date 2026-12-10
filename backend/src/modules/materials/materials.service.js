@@ -31,7 +31,7 @@ const findMaterial = (id) => shapeMaterial(db.prepare(`${MATERIAL_SELECT} WHERE 
 function notifyNewMaterial(m) {
   notify(courseStudentIds(m.course_id), {
     type: 'material_added', title: `New study material: ${m.title}`,
-    body: `${m.course_title}${m.subject_name ? ` · ${m.subject_name}` : ''}`, link: '/portal/student/materials.html',
+    body: `${m.course_title}${m.subject_name ? ` · ${m.subject_name}` : ''}`, link: '/portal/student/materials',
   });
 }
 

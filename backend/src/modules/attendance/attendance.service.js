@@ -64,7 +64,10 @@ export function join(studentId, classId) {
     throw ApiError.conflict(`You can join from ${JOIN_EARLY_MIN} minutes before the class starts (opens at ${new Date(opensAt).toISOString()})`);
   }
   if (now > endMs && c.status !== 'live') throw ApiError.conflict('This class has already ended');
-  if (!c.join_url) throw ApiError.conflict('The meeting link for this class is not available yet'); // v4: VIDYORA Live always has one
+  if (!c.join_url) { // v4: VIDYORA Live always has one; §38: a Zoom/Meet/Teams meeting may still be being created
+    throw ApiError.conflict(c.meeting ? `The ${c.meeting.provider_name} meeting for this class is not ready yet. Please try again in a minute or contact your teacher.`
+      : 'The meeting link for this class is not available yet');
+  }
 
   const status = now > startMs + LATE_AFTER_MIN * 60_000 ? 'late' : 'present';
   const ts = nowIso();

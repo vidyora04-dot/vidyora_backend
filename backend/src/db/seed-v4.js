@@ -32,7 +32,7 @@ export function seedV4() {
   const ins = db.prepare(`INSERT INTO recordings (class_id, batch_id, course_id, subject_id, title, description, source, status, file_path, file_name,
       mime, size_bytes, duration_sec, external_url, visibility, consent_confirmed, chunk_count, created_by, recorded_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`);
-  const playerUrl = (id) => `/portal/recording.html?id=${id}`;
+  const playerUrl = (id) => `/portal/recording?id=${id}`;
 
   transaction(() => {
     const plans = [

@@ -268,7 +268,7 @@ test('end_class closes the room for everyone and completes the class', async () 
 
 test('join_url points to VIDYORA Live by default; jitsi setting and custom links win', async () => {
   const c = (await teacher.get(`/classes?batch_id=${neet}&limit=100`)).data.find((x) => x.id === futureClassId);
-  assert.equal(c.join_url, `/portal/live.html?class=${futureClassId}`);
+  assert.equal(c.join_url, `/portal/live?class=${futureClassId}`);
   assert.equal(c.meeting_provider, 'vidyora_live');
   const sa = await s.as('superadmin@vidyora.local');
   assert.equal((await admin.put('/settings/media', { meeting_provider: 'jitsi' })).status, 403);

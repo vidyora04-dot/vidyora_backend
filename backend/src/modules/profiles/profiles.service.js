@@ -103,6 +103,11 @@ export function exportMyData(userId) {
                                          s.is_late, s.status, s.marks, a.max_marks, s.feedback, s.graded_at
                                   FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id
                                   WHERE s.student_id = ? ORDER BY s.submitted_at`, userId),
+    // §39 course player progress
+    lesson_progress: rows(`SELECT p.lesson_id, l.title AS lesson_title, c.title AS course_title, p.status, p.percent, p.watched_seconds,
+                                  p.position_seconds, p.completed_at, p.last_viewed_at
+                           FROM lesson_progress p JOIN course_lessons l ON l.id = p.lesson_id JOIN courses c ON c.id = l.course_id
+                           WHERE p.student_id = ? ORDER BY p.last_viewed_at`, userId),
     doubts: rows(`SELECT d.id, c.title AS course_title, d.question, d.answer, d.status, d.created_at, d.answered_at,
                          d.attachment_name, d.answer_attachment_name
                   FROM doubts d JOIN courses c ON c.id = d.course_id WHERE d.student_id = ? ORDER BY d.created_at`, userId),

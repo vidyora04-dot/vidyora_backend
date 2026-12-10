@@ -170,7 +170,7 @@ export function publish(user, id) {
     notify(eligibleStudents(a).map((s) => s.id), {
       type: 'assignment_published', title: `New assignment: ${a.title}`,
       body: `${a.course_title}${a.subject_name ? ` · ${a.subject_name}` : ''} · due ${a.due_at.slice(0, 16).replace('T', ' ')} UTC`,
-      link: '/portal/student/assignments.html',
+      link: '/portal/student/assignments',
     });
   }
   return find(id);
@@ -252,7 +252,7 @@ export function grade(user, subId, { marks, feedback, status }) {
     type: 'assignment_graded',
     title: status === 'returned' ? `Assignment returned for changes: ${a.title}` : `Assignment graded: ${a.title}`,
     body: status === 'returned' ? 'Your teacher returned it with feedback — please resubmit.' : `You scored ${marks} / ${a.max_marks}.`,
-    link: '/portal/student/assignments.html',
+    link: '/portal/student/assignments',
   });
   return { ...shapeSubmission(db.prepare(`${SUB_SELECT} WHERE s.id = ?`).get(subId)), assignment_id: a.id, student_id: s.student_id };
 }
@@ -354,7 +354,7 @@ export function submit(studentId, id, { text_answer }, upload) {
   const who = db.prepare('SELECT name FROM users WHERE id = ?').get(studentId).name;
   notify(teacherIdsFor(a, studentId), {
     type: 'assignment_submitted', title: `${prev ? 'Resubmission' : 'New submission'}: ${a.title}`,
-    body: `${who}${late ? ' (late)' : ''} · ${a.course_title}`, link: `/portal/teacher/assignment.html?id=${a.id}`,
+    body: `${who}${late ? ' (late)' : ''} · ${a.course_title}`, link: `/portal/teacher/assignment?id=${a.id}`,
   });
   return studentGet(studentId, id);
 }

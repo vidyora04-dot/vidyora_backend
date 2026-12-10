@@ -53,4 +53,6 @@ export const PERMISSIONS = [
   ['recordings.record', 'recordings', 'Record live classes in the browser', ['admin', 'teacher']],
   ['recordings.publish', 'recordings', 'Publish recordings to YouTube / the website', ['admin']],
   ['youtube.manage', 'youtube', 'Connect and manage the YouTube channel', []],
+  // §39 course builder (teachers: courses where they teach a batch)
+  ['curriculum.edit', 'catalog', 'Edit course curriculum (modules & lessons) of courses you teach', ['admin', 'teacher']],
 ];

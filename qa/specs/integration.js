@@ -49,11 +49,11 @@ export default async function integration(suite, ctx0) {
   });
 
   const ROLE_PAGES = {
-    super: ['admin/index', 'admin/courses', 'admin/batches', 'admin/classes', 'admin/materials', 'admin/tests', `admin/test-edit?id=${'{TEST}'}`,
+    super: ['admin/', 'admin/courses', 'admin/batches', 'admin/classes', 'admin/materials', 'admin/tests', `admin/test-edit?id=${'{TEST}'}`,
       'admin/assignments', 'admin/enquiries', 'admin/users', 'admin/announcements', 'admin/audit', 'admin/reports', 'notifications'],
-    teacher: ['teacher/index', 'teacher/batches', 'teacher/classes', 'teacher/materials', 'teacher/tests', `teacher/test-edit?id=${'{TEST}'}`,
+    teacher: ['teacher/', 'teacher/batches', 'teacher/classes', 'teacher/materials', 'teacher/tests', `teacher/test-edit?id=${'{TEST}'}`,
       'teacher/assignments', 'teacher/doubts', 'teacher/announcements', 'notifications', 'profile'],
-    student: ['student/index', 'student/courses', 'student/timetable', 'student/materials', 'student/tests', 'student/assignments',
+    student: ['student/', 'student/courses', 'student/timetable', 'student/materials', 'student/tests', 'student/assignments',
       'student/doubts', 'notifications', 'profile'],
   };
 
@@ -75,23 +75,23 @@ export default async function integration(suite, ctx0) {
       let shown = 0;
       for (const p of ROLE_PAGES[role]) {
         const [file, qs] = p.replace('{TEST}', testId).split('?');
-        const text = await visit(page, `/portal/${file}.html${qs ? `?${qs}` : ''}`);
+        const text = await visit(page, `/portal/${file}${qs ? `?${qs}` : ''}`);
         if (text.includes(P)) shown++;
       }
       assert(shown >= 4, `payload visible as literal text on several pages (got ${shown})`);
       // open a few detail views (modals / drawers) that render more free text
       if (role === 'super') {
-        await ctx.goto(page, '/portal/admin/enquiries.html');
+        await ctx.goto(page, '/portal/admin/enquiries');
         await clickInRow(page, 'Enq <img', '[data-action="open"]');
         await waitText(page, '.modal', `Msg ${P}`);
         await page.keyboard.press('Escape');
-        await ctx.goto(page, '/portal/admin/batches.html');
+        await ctx.goto(page, '/portal/admin/batches');
         await clickInRow(page, 'XSS Batch', '[data-action="view"]');
         await page.waitForSelector('.modal, .drawer');
         await sleep(500);
       }
       if (role === 'student') {
-        const text = await visit(page, `/portal/student/test.html?id=${testId}`);
+        const text = await visit(page, `/portal/student/test?id=${testId}`);
         includes(text, `Q ${P}`, 'question as text'); includes(text, `Opt ${P}`, 'option as text');
       }
       const bad = await page.evaluate(() => document.querySelectorAll('img[src="x"]').length);
@@ -105,11 +105,11 @@ export default async function integration(suite, ctx0) {
   await suite.test('XSS: public website pages render course / session / teacher / settings payloads as text', async () => {
     const page = watchDialogs(await ctx.newPage());
     const checks = [
-      ['/courses/index.html', `XSS Course ${P}`],
-      [`/course.html?slug=xss-course-${stamp}`, `Long ${P}`],
-      ['/free-sessions.html', `XSS Class ${P}`],
-      ['/teachers.html', `Head ${P}`],
-      ['/contact.html', `Addr ${P}`],
+      ['/courses/', `XSS Course ${P}`],
+      [`/course?slug=xss-course-${stamp}`, `Long ${P}`],
+      ['/free-sessions', `XSS Class ${P}`],
+      ['/teachers', `Head ${P}`],
+      ['/contact', `Addr ${P}`],
       ['/', `Addr ${P}`],
     ];
     for (const [url, needle] of checks) {
@@ -128,7 +128,7 @@ export default async function integration(suite, ctx0) {
       ok(await tApi.post('/classes', { batch_id: tb.id, title: `Past QA ${String(i).padStart(2, '0')}`, starts_at: new Date(Date.now() - i * day).toISOString(), duration_min: 30 }), `past class ${i}`);
     }
     const page = await ctx.session('teacher');
-    await ctx.goto(page, `/portal/teacher/classes.html?scope=past&batch_id=${tb.id}`);
+    await ctx.goto(page, `/portal/teacher/classes?scope=past&batch_id=${tb.id}`);
     await settled(page);
     await page.waitForSelector('#list tbody tr');
     const titles = await page.$$eval('#list tbody tr', (rows) => rows.map((r) => r.innerText.replace(/\s+/g, ' ').trim()));
@@ -146,7 +146,7 @@ export default async function integration(suite, ctx0) {
 
   await suite.test('settings: class-reminder minutes + live/recording settings save and persist', async () => {
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/settings.html');
+    await ctx.goto(page, '/portal/admin/settings');
     await page.waitForSelector('#settings-form [name="reminder_minutes_before"]');
     await page.waitForSelector('#media-form [name="recording_retention_days"]');
     await fill(page, 'reminder_minutes_before', '45', '#settings-form');
@@ -177,7 +177,7 @@ export default async function integration(suite, ctx0) {
   await suite.test('edit batch: clearing the schedule note and start date really clears them', async () => {
     const b = ok(await su.post('/batches', { course_id: tb.course_id, name: `Clear Me ${stamp}`, max_students: 4, start_date: '2027-01-15', schedule_note: 'Mon/Wed 6 pm', status: 'planned' }), 'batch');
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/batches.html');
+    await ctx.goto(page, '/portal/admin/batches');
     await settled(page);
     await clickInRow(page, `Clear Me ${stamp}`, '[data-action="edit"]');
     await page.waitForSelector('.modal [name="schedule_note"]');
@@ -194,13 +194,13 @@ export default async function integration(suite, ctx0) {
 
   await suite.test('form limits match the API: long batch name is stopped in the browser (no 400)', async () => {
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/batches.html');
+    await ctx.goto(page, '/portal/admin/batches');
     await settled(page);
     await tap(page, '[data-action="create"]');
     await page.waitForSelector('.modal [name="name"]');
     eq(await page.$eval('.modal [name="name"]', (el) => el.maxLength), 100, 'batch name maxlength = API max');
     await page.keyboard.press('Escape');
-    await ctx.goto(page, `/portal/admin/test-edit.html?id=${testId}`);
+    await ctx.goto(page, `/portal/admin/test-edit?id=${testId}`);
     await settled(page);
     const ml = await page.evaluate(() => document.querySelector('[name="title"]')?.maxLength ?? null);
     assert(ml === null || ml === 150, `test title maxlength ${ml}`);
@@ -209,7 +209,7 @@ export default async function integration(suite, ctx0) {
 
   await suite.test('§31 (a): a class that has not started offers no Attendance action (hint instead)', async () => {
     const page = await ctx.session('teacher');
-    await ctx.goto(page, `/portal/teacher/classes.html?batch_id=${tb.id}`);
+    await ctx.goto(page, `/portal/teacher/classes?batch_id=${tb.id}`);
     await settled(page);
     const row = await page.evaluate(() => {
       const tr = [...document.querySelectorAll('#list tbody tr')].find((r) => r.textContent.includes('XSS Class'));
@@ -224,7 +224,7 @@ export default async function integration(suite, ctx0) {
 
   await suite.test('§31 (c): changing the role of a teacher with active batches lists those batches in the dialog', async () => {
     const page = await ctx.session('super');
-    await ctx.goto(page, '/portal/admin/users.html?tab=teacher');
+    await ctx.goto(page, '/portal/admin/users?tab=teacher');
     await settled(page);
     await clickInRow(page, teacherMe.email, '[data-action="edit"]', { rowSelector: 'tr' });
     await fill(page, 'role', 'student');
@@ -246,7 +246,7 @@ export default async function integration(suite, ctx0) {
     const enrId = enr && (enr.id || enr.enrollment_id);
     if (enrId) await su.del(`/enrollments/${enrId}`); // a removed enrolment still counts as an academic record
     const page = await ctx.session('super');
-    await ctx.goto(page, `/portal/admin/users.html?tab=student&search=${encodeURIComponent(email)}`);
+    await ctx.goto(page, `/portal/admin/users?tab=student&search=${encodeURIComponent(email)}`);
     await settled(page);
     await clickInRow(page, email, '[data-action="delete"]', { rowSelector: 'tr' });
     await page.waitForSelector('.modal [data-confirm]');
@@ -266,7 +266,7 @@ export default async function integration(suite, ctx0) {
   await suite.test('enquiries: a free-session lead shows the class title and IST date (list + detail)', async () => {
     ok(await anon.post('/public/enquiries', { name: `Free Lead ${stamp}`, phone: '9876500022', type: 'free_session', class_id: freeClassId }), 'free-session enquiry');
     const page = await ctx.session('super');
-    await ctx.goto(page, `/portal/admin/enquiries.html?search=${encodeURIComponent(`Free Lead ${stamp}`)}`);
+    await ctx.goto(page, `/portal/admin/enquiries?search=${encodeURIComponent(`Free Lead ${stamp}`)}`);
     await settled(page);
     await waitText(page, '#list', `Free Lead ${stamp}`);
     const row = await page.evaluate((n) => [...document.querySelectorAll('#list tbody tr')].find((r) => r.textContent.includes(n))?.innerText || '', `Free Lead ${stamp}`);
@@ -282,30 +282,30 @@ export default async function integration(suite, ctx0) {
 
   await suite.test('session expires mid-page → login?next= → signed back in on the same page', async () => {
     const page = await ctx.session('student');
-    await ctx.goto(page, '/portal/student/materials.html');
+    await ctx.goto(page, '/portal/student/materials');
     await settled(page);
     const cookies = await page.cookies();
     await page.deleteCookie(...cookies.filter((c) => c.name === 'vid_token'));
     await page.$eval('#sm-type', (el) => { el.value = 'link'; el.dispatchEvent(new Event('change', { bubbles: true })); });
-    await page.waitForFunction(() => location.pathname === '/portal/login.html', { timeout: 15000 });
+    await page.waitForFunction(() => location.pathname === '/portal/login', { timeout: 15000 });
     await page.waitForSelector('#login-form [name="email"]');
     const u = new URL(page.url());
-    eq(u.pathname, '/portal/login.html', 'redirected to login');
-    includes(u.searchParams.get('next') || '', '/portal/student/materials.html', 'next keeps the page');
+    eq(u.pathname, '/portal/login', 'redirected to login');
+    includes(u.searchParams.get('next') || '', '/portal/student/materials', 'next keeps the page');
     await page.type('#login-form [name="email"]', USERS.student);
     await page.type('#login-form [name="password"]', 'Vidyora@123');
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('#login-form [type="submit"]')]);
-    eq(new URL(page.url()).pathname, '/portal/student/materials.html', 'back on the same page');
+    eq(new URL(page.url()).pathname, '/portal/student/materials', 'back on the same page');
     noErrors(page, [EXPECTED_HTTP]);
     await page.closeAll();
   });
 
   await suite.test('unknown URLs: website and portal answer 404 with a link home', async () => {
     const page = await ctx.newPage();
-    const r1 = await page.goto(ctx.url('/no-such-page-qa.html'), { waitUntil: 'networkidle0' });
+    const r1 = await page.goto(ctx.url('/no-such-page-qa'), { waitUntil: 'networkidle0' });
     eq(r1.status(), 404, 'website 404 status');
-    assert(await page.$('a[href="/"], a[href="/index.html"]'), 'website 404 links home');
-    const r2 = await page.goto(ctx.url('/portal/no-such-page-qa.html'), { waitUntil: 'networkidle0' });
+    assert(await page.$('a[href="/"], a[href="/"]'), 'website 404 links home');
+    const r2 = await page.goto(ctx.url('/portal/no-such-page-qa'), { waitUntil: 'networkidle0' });
     eq(r2.status(), 404, 'portal 404 status');
     const r3 = await page.goto(ctx.url('/api/v1/no-such-endpoint'), { waitUntil: 'networkidle0' });
     eq(r3.status(), 404, 'api 404');

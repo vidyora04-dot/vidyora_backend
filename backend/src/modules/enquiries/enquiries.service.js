@@ -32,7 +32,7 @@ export function create(d) {
   const label = { demo: 'Demo request', contact: 'New enquiry', free_session: 'Free session booking' }[e.type];
   notify(roleUserIds('admin', 'super_admin'), {
     type: 'enquiry_new', title: `${label}: ${e.name}`,
-    body: [e.course_interest, e.phone].filter(Boolean).join(' · '), link: '/portal/admin/enquiries.html',
+    body: [e.course_interest, e.phone].filter(Boolean).join(' · '), link: '/portal/admin/enquiries',
   });
   // Public response: echo only what the visitor submitted (no internal notes).
   return { id: e.id, name: e.name, type: e.type, status: e.status, created_at: e.created_at };

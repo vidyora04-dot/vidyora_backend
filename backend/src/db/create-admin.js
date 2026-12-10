@@ -107,7 +107,7 @@ async function main() {
   migrate();
   const r = upsertSuperAdmin({ ...parsed.data, password });
   console.log(r.created
-    ? `Super admin created: ${parsed.data.email} (id ${r.id}). Sign in at /portal/login.html.`
+    ? `Super admin created: ${parsed.data.email} (id ${r.id}). Sign in at /portal/login.`
     : `Existing account ${parsed.data.email} (id ${r.id}) is now an active super admin with the new password; its old sessions were ended.`);
   return undefined;
 }

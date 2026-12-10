@@ -9,7 +9,7 @@ import { nowIso } from '../../utils/sql.js';
 import { V3_SETTINGS_DEFAULTS } from '../../db/migrate-v3.js';
 import { learnerContext, STABLE_SYSTEM_PROMPT } from './ai.prompt.js';
 
-export const HISTORY_LIMIT = 20;
+export const HISTORY_LIMIT = 10;
 const DEFAULT_TITLE = 'New conversation';
 
 const today = () => new Date().toISOString().slice(0, 10); // usage day = UTC date

@@ -9,6 +9,7 @@ import { logger } from './utils/logger.js';
 import { startRecordingScheduler, stopRecordingScheduler } from './modules/recordings/recordings.scheduler.js';
 import { resumePendingUploads, queueWaitingUploads } from './modules/youtube/youtube.service.js';
 import { isPrimary } from './utils/instance.js';
+import { startIntegrationsScheduler, stopIntegrationsScheduler } from './modules/integrations/integrations.scheduler.js';
 
 /** §34: only the primary instance runs schedulers and background jobs; workers serve requests only. */
 export { isPrimary };
@@ -30,6 +31,13 @@ export function attachServerHooks(server) {
     }, Number(process.env.YOUTUBE_PICKUP_MS) || 15_000);
     pickup.unref();
     server.on('close', () => { stopRecordingScheduler(); clearInterval(pickup); });
+  }
+  // §38 meeting integrations: sync retries + recording imports (primary only; INTEGRATIONS_SCHEDULER=1 forces it under
+  // NODE_ENV=test for the E2E suite, =0 turns it off).
+  const integ = process.env.INTEGRATIONS_SCHEDULER;
+  if (isPrimary() && integ !== '0' && (process.env.NODE_ENV !== 'test' || integ === '1')) {
+    startIntegrationsScheduler();
+    server.on('close', () => stopIntegrationsScheduler());
   }
   return server;
 }

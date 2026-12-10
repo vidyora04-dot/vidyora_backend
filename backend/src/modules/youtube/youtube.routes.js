@@ -12,7 +12,7 @@ const r = Router();
 /** The OAuth callback is a browser navigation: answer problems with a redirect to the portal page, not JSON. */
 const callbackGuard = (req, res, next) => authenticate(req, res, (err) => {
   res.set('Referrer-Policy', 'no-referrer');
-  if (err) return res.redirect(302, `/portal/login.html?next=${encodeURIComponent(PORTAL_PAGE)}`);
+  if (err) return res.redirect(302, `/portal/login?next=${encodeURIComponent(PORTAL_PAGE)}`);
   if (!hasPermission(req.user, 'youtube.manage')) return res.redirect(302, `${PORTAL_PAGE}?error=forbidden`);
   return next();
 });

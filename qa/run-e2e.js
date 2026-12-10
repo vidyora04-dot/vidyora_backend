@@ -36,7 +36,7 @@ const PORT = process.env.E2E_PORT ? Number(process.env.E2E_PORT) : await freePor
 const ORIGIN = `http://localhost:${PORT}`;
 const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const ARTIFACTS = ensureDir(path.resolve(process.env.E2E_ARTIFACTS || path.join(QA_ROOT, 'artifacts')));
-const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security', 'security2fa', 'resilience', 'integration', 'livesession', 'analytics'];
+const SPECS = ['website', 'auth', 'superadmin', 'admin', 'teacher', 'student', 'v3', 'v3more', 'portal', 'live', 'recordings', 'ai', 'email', 'security', 'security2fa', 'resilience', 'integration', 'livesession', 'analytics', 'integrations', 'production-ready', 'coursebuilder'];
 
 if (PORT === 5000) { console.error('Refusing to run on port 5000 (that is the live dev server).'); process.exit(2); }
 if (!fs.existsSync(CHROME)) { console.error(`Chrome not found at ${CHROME}. Set CHROME_PATH.`); process.exit(2); }
@@ -188,7 +188,7 @@ async function main() {
       static as(email, password = PASSWORD, origin = ORIGIN) { return ApiClient.as(email, password, origin); }
     },
     /** Start another isolated server (own DB, seeded) with extra env; stopped automatically at the end. */
-    startServer: (name, extraEnv) => bootServer(name, extraEnv),
+    startServer: (name, extraEnv, opts) => bootServer(name, extraEnv, opts), // opts: { port } (production-ready uses 5221–5229)
     /** Same helpers bound to another server started with ctx.startServer(). */
     forServer: (other) => makeCtx(other),
     url: (p) => ORIGIN + p,
@@ -233,7 +233,7 @@ async function main() {
     },
     /** Log in through the real login form. */
     async login(page, email, password = PASSWORD, { next } = {}) {
-      await page.goto(ORIGIN + (next ? `/portal/login.html?next=${encodeURIComponent(next)}` : '/portal/login.html'), { waitUntil: 'networkidle0' });
+      await page.goto(ORIGIN + (next ? `/portal/login?next=${encodeURIComponent(next)}` : '/portal/login'), { waitUntil: 'networkidle0' });
       await page.waitForSelector('#login-form [name="email"]');
       await page.type('#login-form [name="email"]', email);
       await page.type('#login-form [name="password"]', password);

@@ -11,6 +11,7 @@ import { scoreAnswers } from '../modules/tests/tests.service.js';
 import { SEED_TESTS, SEED_ATTEMPTS } from './seed-tests.js';
 import { seedV4 } from './seed-v4.js';
 import { seedV3 } from './seed-v3.js';
+import { seedCurriculum } from './seed-curriculum.js';
 import { config } from '../config/env.js';
 import { DEMO_PASSWORD } from '../utils/bootstrap.js';
 
@@ -349,24 +350,25 @@ export function seed({ force = false } = {}) {
     // in-app notifications for the demo accounts
     const insN = db.prepare('INSERT INTO notifications (user_id, type, title, body, link, is_read, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
     const NOTES = [
-      ['student@vidyora.local', 'class_scheduled', 'New class: Plant Kingdom – Live Doubt-Clearing Session', 'NEET 2027 – Batch A · starts within the next few hours', '/portal/student/timetable.html', 0, 0],
-      ['student@vidyora.local', 'test_published', 'New test: Laws of Motion – Weekly Test', 'NEET Complete · 8 questions · 25 min', '/portal/student/tests.html', 0, 1],
-      ['student@vidyora.local', 'material_added', 'New study material: NEET Mock Test 01 – Assignment', 'NEET Complete', '/portal/student/materials.html', 0, 1],
-      ['student@vidyora.local', 'doubt_answered', 'Your doubt has been answered', 'Dr. Anil Verma answered: Why does the oxygen dissociation curve shift to the right…', '/portal/student/doubts.html', 1, 3],
-      ['student@vidyora.local', 'enrollment_added', 'You have been enrolled in Class 11 PCB – Evening', 'Class 11–12 Medical (PCB) · Teacher: Dr. Anil Verma', '/portal/student/courses.html', 1, 20],
-      ['teacher@vidyora.local', 'doubt_new', 'New doubt from Rohan Gupta', 'Class 11–12 Medical (PCB) · Chemistry: How do I find the limiting reagent quickly…', '/portal/teacher/doubts.html', 0, 0],
-      ['teacher@vidyora.local', 'doubt_new', 'New doubt from Aditya Singh', 'NEET Complete · Botany: What is the difference between plasmodesmata and gap junctions?', '/portal/teacher/doubts.html', 0, 2],
+      ['student@vidyora.local', 'class_scheduled', 'New class: Plant Kingdom – Live Doubt-Clearing Session', 'NEET 2027 – Batch A · starts within the next few hours', '/portal/student/timetable', 0, 0],
+      ['student@vidyora.local', 'test_published', 'New test: Laws of Motion – Weekly Test', 'NEET Complete · 8 questions · 25 min', '/portal/student/tests', 0, 1],
+      ['student@vidyora.local', 'material_added', 'New study material: NEET Mock Test 01 – Assignment', 'NEET Complete', '/portal/student/materials', 0, 1],
+      ['student@vidyora.local', 'doubt_answered', 'Your doubt has been answered', 'Dr. Anil Verma answered: Why does the oxygen dissociation curve shift to the right…', '/portal/student/doubts', 1, 3],
+      ['student@vidyora.local', 'enrollment_added', 'You have been enrolled in Class 11 PCB – Evening', 'Class 11–12 Medical (PCB) · Teacher: Dr. Anil Verma', '/portal/student/courses', 1, 20],
+      ['teacher@vidyora.local', 'doubt_new', 'New doubt from Rohan Gupta', 'Class 11–12 Medical (PCB) · Chemistry: How do I find the limiting reagent quickly…', '/portal/teacher/doubts', 0, 0],
+      ['teacher@vidyora.local', 'doubt_new', 'New doubt from Aditya Singh', 'NEET Complete · Botany: What is the difference between plasmodesmata and gap junctions?', '/portal/teacher/doubts', 0, 2],
       ['teacher@vidyora.local', 'announcement', 'Staff meeting on Saturday', 'Monthly academic review at 11:00 AM IST on the staff Jitsi room.', null, 1, 4],
-      ['admin@vidyora.local', 'enquiry_new', 'Free session booking: Rahul Bhatt', 'JEE Main & Advanced · +91 98999 00112', '/portal/admin/enquiries.html', 0, 0],
-      ['admin@vidyora.local', 'enquiry_new', 'Demo request: Sunita Agarwal', 'NEET Complete · +91 98111 22334', '/portal/admin/enquiries.html', 0, 0],
+      ['admin@vidyora.local', 'enquiry_new', 'Free session booking: Rahul Bhatt', 'JEE Main & Advanced · +91 98999 00112', '/portal/admin/enquiries', 0, 0],
+      ['admin@vidyora.local', 'enquiry_new', 'Demo request: Sunita Agarwal', 'NEET Complete · +91 98111 22334', '/portal/admin/enquiries', 0, 0],
       ['admin@vidyora.local', 'announcement', 'Welcome to the new VIDYORA portal', 'Tests, attendance, reports and announcements are now live.', null, 1, 5],
-      ['superadmin@vidyora.local', 'enquiry_new', 'Free session booking: Rahul Bhatt', 'JEE Main & Advanced · +91 98999 00112', '/portal/admin/enquiries.html', 0, 0],
-      ['superadmin@vidyora.local', 'announcement', 'Site settings are editable', 'Add the contact phone, email and address under Settings so they appear on the website.', '/portal/admin/settings.html', 0, 1],
+      ['superadmin@vidyora.local', 'enquiry_new', 'Free session booking: Rahul Bhatt', 'JEE Main & Advanced · +91 98999 00112', '/portal/admin/enquiries', 0, 0],
+      ['superadmin@vidyora.local', 'announcement', 'Site settings are editable', 'Add the contact phone, email and address under Settings so they appear on the website.', '/portal/admin/settings', 0, 1],
     ];
     for (const [email, type, title, body, link, read, ago] of NOTES) insN.run(user[email], type, title, body, link, read, daysAgoIso(ago, 9));
   });
   seedV3(); // v3 assignments, teacher profiles (src/db/seed-v3.js)
   seedV4(); // v4 recordings / live chat demo data (src/db/seed-v4.js)
+  seedCurriculum(); // §39 sample NEET curriculum (src/db/seed-curriculum.js; demo seed only)
 
   console.log('Seed complete. Demo accounts (password "Vidyora@123"):');
   for (const e of ['superadmin@vidyora.local', 'admin@vidyora.local', 'teacher@vidyora.local', 'student@vidyora.local']) console.log(`  - ${e}`);

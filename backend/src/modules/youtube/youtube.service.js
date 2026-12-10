@@ -15,7 +15,7 @@ import * as google from './youtube.client.js';
 
 export const STATE_TTL_MS = 10 * 60 * 1000;
 const CTX = { secret: 'youtube.client_secret', refresh: 'youtube.refresh_token', access: 'youtube.access_token', verifier: 'oauth.code_verifier' };
-export const PORTAL_PAGE = '/portal/admin/youtube.html';
+export const PORTAL_PAGE = '/portal/admin/youtube';
 
 const account = () => db.prepare('SELECT * FROM youtube_account WHERE id = 1').get() || null;
 

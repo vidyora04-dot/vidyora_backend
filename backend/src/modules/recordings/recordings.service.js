@@ -15,7 +15,7 @@ import {
 import { extOf, safeFileName } from '../../utils/uploads.js';
 
 export const STALE_RECORDING_MS = 2 * 60 * 60 * 1000;
-export const playerPath = (id) => `/portal/recording.html?id=${id}`;
+export const playerPath = (id) => `/portal/recording?id=${id}`;
 export const streamPath = (id) => `/api/v1/recordings/${id}/stream`;
 
 const SELECT = `
@@ -33,7 +33,7 @@ const SELECT = `
 const STAFF_FIELDS = ['id', 'class_id', 'batch_id', 'course_id', 'subject_id', 'title', 'description', 'source', 'status', 'file_name', 'mime',
   'size_bytes', 'duration_sec', 'external_url', 'visibility', 'consent_confirmed', 'chunk_count', 'created_by', 'created_by_name', 'recorded_at',
   'created_at', 'updated_at', 'retention_until', 'youtube_video_id', 'youtube_url', 'youtube_privacy', 'youtube_status', 'youtube_error',
-  'youtube_published_at', 'course_title', 'category_slug', 'subject_name', 'batch_name', 'class_title', 'class_starts_at', 'view_count'];
+  'youtube_published_at', 'course_title', 'category_slug', 'subject_name', 'batch_name', 'class_title', 'class_starts_at', 'view_count', 'import_provider']; // §38 import_provider
 
 const STUDENT_FIELDS = ['id', 'class_id', 'batch_id', 'course_id', 'subject_id', 'title', 'description', 'source', 'status', 'mime',
   'size_bytes', 'duration_sec', 'external_url', 'recorded_at', 'created_at', 'youtube_url', 'course_title', 'subject_name', 'batch_name',
@@ -191,7 +191,7 @@ function insert(fields) {
   return Number(res.lastInsertRowid);
 }
 
-function notifyReady(r) {
+export function notifyReady(r) { // also used by §38 recording imports
   if (r.visibility === 'staff') return 0;
   const ids = r.batch_id != null ? batchStudentIds(r.batch_id) : courseStudentIds(r.course_id);
   return notify(ids, {

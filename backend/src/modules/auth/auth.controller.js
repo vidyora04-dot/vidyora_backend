@@ -78,7 +78,7 @@ export function forgotPassword(req, res) {
     // Additionally returned only when explicitly enabled (DEV_RESET_LINKS=1, never in production) AND the request
     // comes from this machine.
     if (config.devResetLinks && isLoopback(req.ip)) {
-      data.dev_reset_url = `/portal/reset-password.html?token=${encodeURIComponent(reset.token)}`;
+      data.dev_reset_url = `/portal/reset-password?token=${encodeURIComponent(reset.token)}`;
     }
   }
   return ok(res, data);

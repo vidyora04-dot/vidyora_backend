@@ -14,16 +14,16 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const digits = (s) => String(s || '').replace(/\D/g, '').slice(-10);
 
 const STUDENT_PAGES = [
-  '/portal/student/index.html', '/portal/student/courses.html', '/portal/student/timetable.html', '/portal/student/materials.html',
-  '/portal/student/assignments.html?tab=all', '/portal/student/tests.html', '/portal/student/doubts.html', '/portal/student/progress.html',
-  '/portal/student/attendance.html', '/portal/student/recordings.html', '/portal/notifications.html', '/portal/profile.html', '/portal/ai.html',
+  '/portal/student/', '/portal/student/courses', '/portal/student/timetable', '/portal/student/materials',
+  '/portal/student/assignments?tab=all', '/portal/student/tests', '/portal/student/doubts', '/portal/student/progress',
+  '/portal/student/attendance', '/portal/student/recordings', '/portal/notifications', '/portal/profile', '/portal/ai',
 ];
 const TEACHER_PAGES = [
-  '/portal/teacher/index.html', '/portal/teacher/batches.html', '/portal/teacher/classes.html', '/portal/teacher/materials.html',
-  '/portal/teacher/assignments.html', '/portal/teacher/tests.html', '/portal/teacher/doubts.html', '/portal/teacher/recordings.html',
-  '/portal/teacher/announcements.html', '/portal/notifications.html',
+  '/portal/teacher/', '/portal/teacher/batches', '/portal/teacher/classes', '/portal/teacher/materials',
+  '/portal/teacher/assignments', '/portal/teacher/tests', '/portal/teacher/doubts', '/portal/teacher/recordings',
+  '/portal/teacher/announcements', '/portal/notifications',
 ];
-const PUBLIC_PAGES = ['/', '/courses/', '/teachers.html', '/free-sessions.html', '/videos.html', '/about.html', '/contact.html', '/demo.html', '/privacy.html'];
+const PUBLIC_PAGES = ['/', '/courses/', '/teachers', '/free-sessions', '/videos', '/about', '/contact', '/demo', '/privacy'];
 
 /** Visit pages in one session, collecting every /api/ response body + the rendered text. */
 async function crawl(ctx, page, pages) {
@@ -211,7 +211,7 @@ export default async function security(suite, ctx) {
   });
 
   await suite.test('pages refuse framing; session cookie is httpOnly; no JWT/secrets in web storage', async () => {
-    for (const p of ['/', '/portal/login.html', '/portal/student/index.html']) {
+    for (const p of ['/', '/portal/login', '/portal/student/']) {
       const r = await fetch(ctx.url(p));
       assert(/frame-ancestors 'none'/.test(r.headers.get('content-security-policy') || ''), `frame-ancestors on ${p}`);
       eq(r.headers.get('x-frame-options'), 'DENY', `X-Frame-Options on ${p}`);
@@ -223,7 +223,7 @@ export default async function security(suite, ctx) {
     assert(!/eyJ[\w-]+\.[\w-]+\./.test(body) && !/password_hash/.test(body), 'login response carries no token/hash');
     for (const role of ['student', 'teacher', 'admin', 'super']) {
       const page = await ctx.session(role);
-      await ctx.goto(page, '/portal/profile.html');
+      await ctx.goto(page, '/portal/profile');
       const st = await page.evaluate(() => ({ store: JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }), cookie: document.cookie }));
       assert(!/eyJ[\w-]+\.[\w-]+\./.test(st.store + st.cookie), `${role}: JWT readable by scripts`);
       assert(!/vid_token/.test(st.cookie), `${role}: session cookie readable by scripts`);
@@ -255,7 +255,7 @@ export default async function security(suite, ctx) {
       [/Vidyora@123|QaStudent#2026|QaReset#2026|QaFinal#2026|QaAdmin#2026|QaOutside#2026/, 'a password'],
       [/eyJ[\w-]{10,}\.[\w-]{10,}\./, 'a JWT'],
       [/vid_token=/, 'the session cookie'],
-      [/reset-password\.html\?token=|[?&]token=[\w-]{16,}/, 'a reset link/token'],
+      [/reset-password(?:\.html)?\?token=|[?&]token=[\w-]{16,}/, 'a reset link/token'],
       [/[?&]code=[\w/-]{10,}/, 'an OAuth code'],
       [/sk-ant-/, 'an API key'],
     ].filter(([re]) => re.test(log)).map(([, what]) => what);

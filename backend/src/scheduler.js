@@ -37,8 +37,8 @@ export function sendClassReminders(now = Date.now()) {
     if (!claimed.changes) continue;
     const mins = Math.max(1, Math.round((Date.parse(c.starts_at) - now) / 60_000));
     const base = { type: 'class_reminder', title: `Starting in ${mins} min: ${c.title}`, body: `${c.batch_name} · ${fmtTime(c.starts_at)}` };
-    notify(batchStudentIds(c.batch_id), { ...base, link: '/portal/student/timetable.html' });
-    if (c.teacher_id) notify([c.teacher_id], { ...base, link: '/portal/teacher/classes.html' });
+    notify(batchStudentIds(c.batch_id), { ...base, link: '/portal/student/timetable' });
+    if (c.teacher_id) notify([c.teacher_id], { ...base, link: '/portal/teacher/classes' });
     sent += 1;
   }
   return sent;
