@@ -103,6 +103,8 @@ function precompute(cspMw) {
 }
 const AREA_HEADERS = { api: precompute(apiCsp), portal: precompute(portalCsp), learn: precompute(learnCsp), website: precompute(websiteCsp) };
 
+const PUBLIC_IMAGE = /^\/api\/v1\/public\/courses\/[^/]+\/cover$/;
+
 /** Helmet headers + Permissions-Policy + per-area CSP (website / portal / api). */
 export function securityHeaders(req, res, next) {
   const p = req.path;
@@ -111,6 +113,9 @@ export function securityHeaders(req, res, next) {
       : p.startsWith('/portal') ? AREA_HEADERS.portal : AREA_HEADERS.website;
   for (const k of area.removed) res.removeHeader(k);
   for (const [k, v] of area.headers) res.setHeader(k, v);
+  // §40: the portal and the API are never search results (public website pages carry no X-Robots-Tag). Public course
+  // covers stay indexable: they are the og:image / JSON-LD image of the /course/<slug> pages.
+  if (area !== AREA_HEADERS.website && !PUBLIC_IMAGE.test(p)) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   next();
 }
 

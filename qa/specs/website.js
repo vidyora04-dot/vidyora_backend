@@ -7,7 +7,7 @@ export const PAGES = [
   '/', '/about', '/contact', '/demo', '/free-sessions', '/teachers', '/videos',
   '/privacy', '/terms',
   '/courses/', '/courses/school', '/courses/neet', '/courses/jee', '/courses/nursing',
-  '/course?slug=neet-complete', '/course?slug=bsc-nursing',
+  '/course/neet-complete', '/course/bsc-nursing', // §40 server-rendered course pages
 ];
 
 // Deterministic fixtures served through request interception, so profile / video rendering is tested
@@ -154,15 +154,15 @@ export default async function website(suite, ctx) {
     eq(await page.$$eval('[data-catalog-grid] > *', (els) => els.length), 2, 'competitive count');
     // open a course detail from the grid
     await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), clickText(page, '[data-catalog-grid] a', 'View course')]);
-    assert(page.url().includes('/course?slug='), `detail url ${page.url()}`);
+    assert(/\/course\/[a-z0-9-]+$/.test(new URL(page.url()).pathname), `detail url ${page.url()}`);
     await page.waitForSelector('[data-detail-body]:not([hidden])');
     noErrors(page);
     await page.closeAll();
   });
 
-  await suite.test('course detail shows title, fee, subjects; unknown slug shows not-found state', async () => {
+  await suite.test('course detail shows title, fee, subjects; unknown slug is the real 404 page', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, '/course?slug=neet-complete');
+    await ctx.goto(page, '/course/neet-complete');
     await page.waitForSelector('[data-detail-body]:not([hidden])');
     const t = await textOf(page, 'main');
     includes(t, 'NEET Complete'); includes(t, 'Botany'); includes(t, 'Zoology');
@@ -170,8 +170,14 @@ export default async function website(suite, ctx) {
     const demoHref = await page.$eval('main a[href^="/demo?course"]', (a) => a.getAttribute('href')).catch(() => '');
     includes(demoHref, 'course=', 'book demo link carries course');
     noErrors(page);
-    await ctx.goto(page, '/course?slug=does-not-exist');
-    await page.waitForSelector('[data-detail-error]:not([hidden])');
+    // §40: the page is server-rendered — the same content is in the HTML before any script runs.
+    const ssr = await (await fetch(ctx.url('/course/neet-complete'))).text();
+    includes(ssr, '<h1 id="page-title" data-course-title>NEET Complete</h1>'); includes(ssr, 'Botany'); includes(ssr, '"@type":"Course"');
+    eq(await page.$eval('link[rel="canonical"]', (l) => new URL(l.href).pathname), '/course/neet-complete', 'canonical');
+    const missing = await page.goto(ctx.url('/course/does-not-exist'), { waitUntil: 'networkidle0' });
+    eq(missing.status(), 404, 'unknown course → 404');
+    const legacy = await page.goto(ctx.url('/course?slug=does-not-exist'), { waitUntil: 'networkidle0' });
+    eq(legacy.status(), 404, 'unknown legacy course URL → 404');
     noErrors(page, [/status of 404/]);
     await page.closeAll();
   });
@@ -396,7 +402,8 @@ export default async function website(suite, ctx) {
       ['/about.html', '/about'],
       ['/courses/index.html', '/courses/'],
       ['/courses/neet.html?utm_source=mail', '/courses/neet?utm_source=mail'],
-      ['/course.html?slug=neet-complete', '/course?slug=neet-complete'],
+      ['/course.html?slug=neet-complete', '/course/neet-complete'],
+      ['/course?slug=neet-complete&utm_source=mail', '/course/neet-complete?utm_source=mail'],
       ['/index.html', '/'],
       ['/courses', '/courses/'],
       ['/about/', '/about'],

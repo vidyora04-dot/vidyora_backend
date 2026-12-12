@@ -1828,3 +1828,69 @@ licences for parallel classes). Google Meet recording needs a Workspace edition 
 higher / Education Plus etc.); students without Google accounts in the domain may have to be admitted ("knock");
 Meet participants need the Meet REST API. Teams needs Microsoft 365 with Teams, an application access policy for the
 organiser and transcription/recording allowed by meeting policy; recordings of channel meetings are not covered.
+
+## 40. SEO infrastructure — binding
+
+Every public page can be discovered, indexed and cited by search engines (Google, Bing) and AI answer engines. Code:
+`backend/src/modules/seo/` (`seo.routes.js` middleware mounted in `app.js` **before** `cleanUrls`, `seo.service.js`,
+`course-page.js`). Tests: `backend/test/seo.test.js` (PUBLIC_ORIGIN set), `backend/test/seo-dev.test.js` (request
+origin, IndexNow, scripts); E2E `website.js`, `coursebuilder.js`, `integration.js`, `production-ready.js`.
+
+- **Origin**: `PUBLIC_ORIGIN` (first entry), else the request origin (development/tests). Used for sitemap, robots,
+  llms.txt and the canonical / `og:url` / JSON-LD of course pages. The static pages keep their origin in the HTML
+  (`scripts/set-site-origin.mjs`); at boot a warning is logged when `index.html`'s canonical origin ≠ `PUBLIC_ORIGIN`.
+- **Course pages `/course/<slug>`** (server-rendered into `website/course.html`; `/courses/*` stay the static category
+  pages): only public courses (`is_active = 1 AND status = 'published'`), else the real 404 page with status 404.
+  Head: `<title>`, meta description (short description → first 160 chars of the description → factual default),
+  canonical, `og:title/description/url/image(+type/width/height/alt)` (the uploaded cover, else the program image of the
+course's landing page `og-school|og-neet|og-jee|og-nursing.png`, else `og-default.png`, 1200×630, same alt texts as
+those pages), `twitter:card summary_large_image` + `twitter:title/description/image/image:alt`, robots meta
+`index, follow, max-image-preview:large` (template), footer identical to the other pages, JSON-LD `Course`
+  (`#course-jsonld`, `data-ssr`: provider `EducationalOrganization`, `hasCourseInstance` `courseMode: Online` +
+  `courseWorkload` from lesson durations, `offers` only when `fee > 0`, `teaches`, `coursePrerequisites`,
+  `educationalLevel`, `syllabusSections` per module) and `BreadcrumbList` (Home › Courses › category landing › course).
+  Never ratings, reviews or invented facts. Body: breadcrumb, badges, H1, lead, cover, description, overview,
+  outcomes, requirements, subjects, level/language/fee/fee text/curriculum summary, demo links, curriculum outline
+  (published lessons, "Free preview" badges; same markup as `curriculum.js`). `<html data-ssr>`; loading skeleton
+  hidden, `<noscript>` removed. Every DB value is escaped with `utils/markdown.js escapeHtml`; JSON-LD escapes
+  `< > & U+2028 U+2029`; template replacements never use `$` patterns. `Cache-Control: no-cache` + ETag (304).
+- **Canonical form / 301**: `/course?slug=x` and `/course.html?slug=x` → `/course/x` (other query parameters kept;
+  only when the course is public, else 404 directly); `/course`, `/course.html`, `/course/` → `/courses/`;
+  `/course/X-Y` → lower case; `/course/x/` → `/course/x`. Anything else under `/course/` → 404.
+- **Client** (`courses.js`, `curriculum.js`): course cards link to `/course/<slug>`; the detail script reads the slug
+  from the path (legacy `?slug=` still understood), re-renders the same content from the public API, keeps the server's
+  head and JSON-LD when `data-ssr` is present, keeps the server-rendered content if the API call fails, and marks the
+  interactive outline with `#course-curriculum[data-ready]`.
+- **`/sitemap.xml`** (`application/xml; charset=utf-8`, `Cache-Control: public, max-age=300`): the static pages in the
+  former order/priorities (`/` 1.0, category pages 0.9, `/demo` 0.8, `/free-sessions` 0.8 daily, `/teachers` and
+  `/videos` 0.7 weekly, `/about` `/contact` 0.6, `/privacy` `/terms` 0.3) plus any other `website/*.html` /
+  `website/courses/*.html` page (0.5) — except `404.html`, `course.html` and pages with `<meta name="robots" noindex>`;
+  `lastmod` = file mtime. Then every public course `/course/<slug>` (0.8, `lastmod` =
+  `COALESCE(updated_at, published_at, created_at)`). The static `website/sitemap.xml` / `robots.txt` files are gone.
+- **`/robots.txt`**: one group for `*` and the named crawlers (Googlebot, Bingbot, Applebot, DuckDuckBot, GPTBot,
+  OAI-SearchBot, ChatGPT-User, PerplexityBot, Perplexity-User, ClaudeBot, Claude-SearchBot, Claude-User,
+  Google-Extended, Applebot-Extended): `Allow: /`, `Allow: /api/v1/public/` (so crawlers that render JavaScript can
+  load the course lists the pages fetch), `Disallow: /portal/`, `Disallow: /api/`, then `Sitemap: <origin>/sitemap.xml`.
+- **`/llms.txt`** (llmstxt.org; `text/plain; charset=utf-8`): `# <org_name>`, a `>` summary (live online classes,
+  max 6 students per batch, programs), the home page meta description, key facts (website, demo URL, tagline and the
+  contact settings that are filled in: phone, WhatsApp, email, address, hours, YouTube, Instagram), sections Programs /
+  Learn free / About (links + each page's own meta description), Courses (every public course with category, level,
+  language, fee), Optional (privacy, terms, other pages, llms-full.txt, sitemap). **`/llms-full.txt`**: the same header
+  plus, per public course, URL, category, level, language, fee, batch size, subjects, descriptions, outcomes,
+  requirements and the syllabus (modules + published lesson titles, free previews marked).
+- **IndexNow**: env `INDEXNOW_KEY` (8–128 chars `A-Za-z0-9-`; invalid → ignored with a warning; empty → off) is served
+  as `text/plain` at `/<key>.txt`. `node scripts/indexnow-ping.mjs <origin> [--key K] [--only /a,/b] [--dry-run]`
+  reads `<origin>/sitemap.xml`, checks the key file, and POSTs the URLs (≤ 10 000 per request) to
+  `https://api.indexnow.org/indexnow` (key from `--key`, `INDEXNOW_KEY` or `backend/.env`).
+- **X-Robots-Tag**: `noindex, nofollow` on every `/portal/*` and `/api/*` response (set in `securityHeaders`), except
+  `/api/v1/public/courses/<slug>/cover` (the course pages' image). Website pages, sitemap, robots and llms files carry
+  none.
+- **Crawlers are not throttled**: the load shedder (§34) and the rate limiters only apply to `/api`; HTML, sitemap,
+  robots and llms files are never shed or limited. Crawler-rendered pages call `/api/v1/public/*`, which is cached
+  (§34) and counts against the per-IP API budget (`API_RATE_LIMIT`, default 2000 / 15 min).
+- **`scripts/set-site-origin.mjs`** now detects the current origin from `website/index.html`'s canonical link (an old
+  `sitemap.xml` `<loc>` as fallback) and looks for a website folder by its `index.html`; otherwise unchanged
+  (idempotent, rewrites `website/**/*.html` and, if still present, `sitemap.xml` / `robots.txt`).
+- **Deploy**: set `PUBLIC_ORIGIN` (already required) and optionally `INDEXNOW_KEY` in `backend/.env`, run
+  `set-site-origin.mjs` as before, restart; then submit `<origin>/sitemap.xml` in Google Search Console and Bing
+  Webmaster Tools and optionally run `indexnow-ping.mjs <origin>`.

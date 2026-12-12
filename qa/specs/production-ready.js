@@ -203,26 +203,36 @@ export default async function productionReady(suite, ctx0) {
     eq(page404.status, 404, 'website 404 status:'); includes(page404.headers.get('content-type'), 'text/html');
   });
 
-  await suite.test('robots.txt / sitemap.xml / canonical: one consistent origin; set-site-origin rewrites them to PUBLIC_ORIGIN', async () => {
-    // The repository keeps http://localhost:5000 in these files on purpose; the deploy step (docs/DEPLOY.md)
-    // runs scripts/set-site-origin.mjs. Check that the files are consistent and that the script would fix them all.
+  await suite.test('robots.txt / sitemap.xml / llms.txt / course canonical use PUBLIC_ORIGIN; set-site-origin handles the static pages', async () => {
+    // §40: sitemap.xml, robots.txt, llms.txt and /course/<slug> are generated from PUBLIC_ORIGIN. The static pages keep
+    // http://localhost:5000 in the repository; the deploy step runs scripts/set-site-origin.mjs for them.
     const robots = await (await fetch(`${ORIGIN}/robots.txt`)).text();
     const sm = await (await fetch(`${ORIGIN}/sitemap.xml`)).text();
     const locs = [...sm.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
     assert(locs.length >= 5, `sitemap has ${locs.length} URLs`);
-    const origin = new URL(locs[0]).origin;
-    assert(locs.every((u) => new URL(u).origin === origin), 'sitemap mixes origins');
-    includes(robots, `Sitemap: ${origin}/sitemap.xml`, 'robots Sitemap line');
+    assert(locs.every((u) => new URL(u).origin === ORIGIN), 'sitemap URLs are on PUBLIC_ORIGIN');
+    includes(robots, `Sitemap: ${ORIGIN}/sitemap.xml`, 'robots Sitemap line');
+    includes(robots, 'Disallow: /portal/', 'robots keeps the portal out');
     for (const u of locs) {
       const p = new URL(u).pathname;
       eq((await fetch(ORIGIN + p, { redirect: 'manual' })).status, 200, `sitemap URL ${p} (must be the canonical form, no redirect):`);
     }
+    const llms = await fetch(`${ORIGIN}/llms.txt`);
+    eq(llms.status, 200, 'llms.txt');
+    includes(await llms.text(), `${ORIGIN}/`, 'llms.txt links use PUBLIC_ORIGIN');
+    const coursePage = locs.find((u) => new URL(u).pathname.startsWith('/course/'));
+    if (coursePage) {
+      const local = await (await fetch(ORIGIN + new URL(coursePage).pathname)).text();
+      eq((local.match(/<link rel="canonical" href="([^"]+)"/) || [])[1], coursePage, 'course page canonical');
+    }
     const home = await (await fetch(`${ORIGIN}/`)).text();
     const canon = (home.match(/<link rel="canonical" href="([^"]+)"/) || [])[1];
-    assert(canon && new URL(canon).origin === origin, `canonical ${canon} vs sitemap origin ${origin}`);
-    const dry = spawnSync(process.execPath, [path.resolve(BACKEND, '..', 'scripts', 'set-site-origin.mjs'), 'https://vidyora.info', '--dry-run'], { encoding: 'utf8' });
+    const shown = spawnSync(process.execPath, [path.resolve(BACKEND, '..', 'scripts', 'set-site-origin.mjs'), '--show'], { encoding: 'utf8' });
+    eq(shown.status, 0, `set-site-origin --show: ${shown.stderr}`);
+    eq(canon && new URL(canon).origin, shown.stdout.trim(), 'static canonical origin = set-site-origin --show');
+    const dry = spawnSync(process.execPath, [path.resolve(BACKEND, '..', 'scripts', 'set-site-origin.mjs'), 'https://vidyoraglobal.com', '--dry-run'], { encoding: 'utf8' });
     eq(dry.status, 0, `set-site-origin --dry-run: ${dry.stderr}`);
-    if (origin !== 'https://vidyora.info') console.log(`      (repo SEO origin is ${origin}: deploy MUST run scripts/set-site-origin.mjs https://vidyora.info)`);
+    if (shown.stdout.trim() !== 'https://vidyoraglobal.com') console.log(`      (repo static SEO origin is ${shown.stdout.trim()}: deploy MUST run scripts/set-site-origin.mjs https://vidyoraglobal.com)`);
   });
 
   await suite.test('forgot password in production: no reset link in the response or the page', async () => {

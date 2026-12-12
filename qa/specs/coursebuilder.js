@@ -187,8 +187,9 @@ export default async function coursebuilder(suite, ctx) {
 
   await suite.test('website: course page shows the outline, a playable free preview and JSON-LD syllabus', async () => {
     const page = await ctx.newPage();
-    await ctx.goto(page, `/course?slug=${encodeURIComponent(course.slug)}`);
-    await page.waitForSelector('#course-curriculum:not([hidden]) [data-module]');
+    await ctx.goto(page, `/course/${encodeURIComponent(course.slug)}`);
+    // §40: the outline is server-rendered; data-ready marks the interactive version (preview buttons) from curriculum.js.
+    await page.waitForSelector('#course-curriculum[data-ready]:not([hidden]) [data-module]');
     await page.$$eval('details[data-module]', (ds) => ds.forEach((d) => { d.open = true; })); // modules 2+ start collapsed
     const outline = await textOf(page, '#course-curriculum');
     includes(outline, 'Getting started');
@@ -226,6 +227,8 @@ export default async function coursebuilder(suite, ctx) {
     eq((await admin.post(`/courses/${course.id}/unpublish`)).status, 200);
     const pub = await fetch(ctx.url(`/api/v1/public/courses/${course.slug}/curriculum`));
     eq(pub.status, 404);
+    eq((await fetch(ctx.url(`/course/${course.slug}`))).status, 404, 'unpublished course page → 404');
+    assert(!(await (await fetch(ctx.url('/sitemap.xml'))).text()).includes(`/course/${course.slug}<`), 'unpublished course left the sitemap');
     await sleep(10);
   });
 }

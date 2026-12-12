@@ -13,6 +13,7 @@ import { publicCache } from './middleware/publicCache.js';
 import { cleanUrls } from './middleware/cleanUrls.js';
 import { compression, wwwToApex } from './middleware/delivery.js';
 import { metricsMiddleware } from './metrics.js';
+import { seoRoutes } from './modules/seo/seo.routes.js';
 
 export function createApp() {
   ensureUploadDirs(); // uploads live outside every static root and are only served through the API
@@ -50,6 +51,9 @@ export function createApp() {
   // See src/middleware/cleanUrls.js. express.static below only serves assets (index/extensions/redirect off).
   // §34: HTML and the service worker always revalidate (deploys show at once; ETag → 304); assets requested with a
   // version query (?v=…) are immutable for a year; other assets 1 h in production.
+  // §40 SEO: server-rendered /course/<slug> (+ 301 from /course?slug=), dynamic sitemap.xml / robots.txt / llms.txt,
+  // IndexNow key file. Before cleanUrls so these paths never reach the static allow-list.
+  app.use(seoRoutes());
   app.use(cleanUrls({ website: config.paths.website, portal: config.paths.portal, onNotFound: pageNotFound }));
   const staticOpts = {
     extensions: false,

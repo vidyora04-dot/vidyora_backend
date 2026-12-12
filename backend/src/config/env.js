@@ -39,6 +39,8 @@ const schema = z.object({
   SMTP_PASS: z.string().default(''),
   MAIL_FROM: z.string().trim().default('VIDYORA <no-reply@vidyora.local>'),
   PUBLIC_ORIGIN: z.string().default(''),
+  // §40 IndexNow (Bing/Yandex): optional key served at /<key>.txt; empty = feature off.
+  INDEXNOW_KEY: z.string().trim().default(''),
   // v5 §28.2 safe bootstrap
   SEED_DEMO: z.string().default('0'),
   ALLOW_DEMO_ACCOUNTS: z.string().default('0'),
@@ -85,6 +87,14 @@ function frontendDir(override, name) {
 
 const on = (v) => v === '1' || v === 'true';
 
+/** §40: IndexNow keys are 8–128 chars of a-z, A-Z, 0-9 and "-". An invalid key disables the feature (warned once). */
+function indexNowKey(k) {
+  if (!k) return '';
+  if (/^[A-Za-z0-9-]{8,128}$/.test(k)) return k;
+  console.warn('INDEXNOW_KEY ignored: it must be 8-128 characters of a-z, A-Z, 0-9 or "-".');
+  return '';
+}
+
 export const config = Object.freeze({
   env: e.NODE_ENV,
   isProd: e.NODE_ENV === 'production',
@@ -120,6 +130,7 @@ export const config = Object.freeze({
   },
   // First entry of PUBLIC_ORIGIN (comma list allowed for WebSocket origins), no trailing slash.
   publicOrigin: e.PUBLIC_ORIGIN.split(',')[0].trim().replace(/\/+$/, ''),
+  indexNowKey: indexNowKey(e.INDEXNOW_KEY),
   // v5 §28.2: demo users/data in production only with SEED_DEMO=1; boot refuses demo passwords unless ALLOW_DEMO_ACCOUNTS=1.
   seedDemo: e.NODE_ENV !== 'production' || on(e.SEED_DEMO),
   allowDemoAccounts: on(e.ALLOW_DEMO_ACCOUNTS),

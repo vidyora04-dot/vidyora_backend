@@ -106,7 +106,7 @@ export default async function integration(suite, ctx0) {
     const page = watchDialogs(await ctx.newPage());
     const checks = [
       ['/courses/', `XSS Course ${P}`],
-      [`/course?slug=xss-course-${stamp}`, `Long ${P}`],
+      [`/course/xss-course-${stamp}`, `Long ${P}`],
       ['/free-sessions', `XSS Class ${P}`],
       ['/teachers', `Head ${P}`],
       ['/contact', `Addr ${P}`],

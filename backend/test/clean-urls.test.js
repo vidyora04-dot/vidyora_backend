@@ -49,7 +49,8 @@ const cleanOf = (prefix, rel) => {
 };
 
 const PAGES = [
-  ...htmlFiles(WEBSITE).filter((f) => f !== '404.html').map((f) => ({ file: path.join(WEBSITE, f), legacy: `/${f}`, clean: cleanOf('', f) })),
+  // course.html is the §40 template of the server-rendered /course/<slug> pages (test/seo.test.js), not a page itself.
+  ...htmlFiles(WEBSITE).filter((f) => f !== '404.html' && f !== 'course.html').map((f) => ({ file: path.join(WEBSITE, f), legacy: `/${f}`, clean: cleanOf('', f) })),
   ...htmlFiles(PORTAL).map((f) => ({ file: path.join(PORTAL, f), legacy: `/portal/${f}`, clean: cleanOf('/portal', f) })),
 ];
 
